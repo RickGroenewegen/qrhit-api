@@ -47,6 +47,7 @@ function line(overrides: Record<string, any> = {}) {
     boxFrontBackground: 'box-front.png',
     boxBackText: 'Happy 40th',
     payment: { userId: 7, status: 'paid' },
+    copyHolders: [],
     playlist: { playlistId: 'sp-1', serviceType: 'spotify', type: 'cards', name: 'Road Trip Hits', image: 'cover.jpg' },
     extraDesigns: [{ background: 'second.png', qrColor: '#445566' }],
     ...overrides,
@@ -114,6 +115,13 @@ describe('order again', () => {
     expect((await get(15)).statusCode).toBe(404);
     expect((await get(999)).statusCode).toBe(404);
     expect((await get('abc')).statusCode).toBe(400);
+  });
+
+  it('lets a holder of some of its copies order it again', async () => {
+    h.lines.set(17, line({ id: 17, copyHolders: [{ userId: 8 }] }));
+    const res = await get(17, 'bob@example.com');
+    expect(res.statusCode).toBe(200);
+    expect(res.json().order).toMatchObject({ paymentHasPlaylistId: 17, playlistId: 'sp-1' });
   });
 
   it('refuses gift cards', async () => {

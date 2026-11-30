@@ -1315,6 +1315,63 @@ both in the line's action menu.
 Deploy needs `prisma db push` (`ownerUserId`, `keepActive`, the two tables)
 and `prisma generate`, then a restart.
 
+### Giving copies: one line of two or more copies to several people
+
+A printed line (physical, sheets too) with `amount` ≥ 2 can be given per copy:
+Patrick Poelwijk bought two boxes of one playlist (100009800, line 10890) for
+two people, each with their own account and QRGames. Built 2026-11-30 (branch
+`gift-per-box` in both repos). Splitting the line is impossible: one line per
+playlist and type in an order (unique index), the invoice and ledger count
+per line, and every copy carries the same QR codes (`/qr2/<track>/<line id>`).
+The code says "copies", never "box": a box is the gift box product.
+
+- **Copy holders** (`line_copy_holders`: line, user, copies, the voucher) stand
+  next to the owner and never become it. The owner (the buyer, `ownerUserId`
+  stays null) keeps the order, the app design, the card design, corrections,
+  upgrades, the line mails, their own quizzes and bingo files, and the copies
+  not given.
+- **Default-deny.** The `lineOwner.ts` helpers above are the owner's only. A
+  call site lets holders in on purpose with `holdsLineSql()` (raw joins; the
+  single-source test accepts it next to `lineOwnerSql(`), `lineRoleSql()` (the
+  role as a column), `heldLinesWhere` (Prisma) or `lineRole`/`roleOf`. Holders
+  get: the digital PDF, never the printer PDF (`getPDFFilepath`); quizzes and
+  bingo; the timeline; buying QRGames for the line (billed to them,
+  `purchaserBillingOrder`); order again; the set in customer-purchases
+  (`received` with `copies`, `canChangeDesign: false`, no app-design mode).
+- **Own QRGames.** `quizzes.userId` and `bingo_files.userId`: null is the
+  owner's (every row from before, and they still move with a whole-line gift),
+  a holder's rows carry their id. `gameRowsWhere`, `gameRowUserId` and
+  `mayUseGameRow` keep them apart; the AI quiz quota and the daily bingo limit
+  count per holder. A holder's bingo zip has `g<line id>` as prefix, never the
+  buyer's Mollie id.
+- **Vouchers.** `gift_voucher_lines.copies` null is the whole line (with
+  `openLineId`), a number a copy voucher of exactly one line (`openLineId`
+  null; `copiesOneSet` otherwise). `createVoucher` and `claim` lock the line
+  (`SELECT … FOR UPDATE`) and plan with `planVoucherCopies` (pure): free
+  copies = amount − held − on open copy vouchers; all copies of an untouched
+  line is the whole line, as before (the old frontend sends no `copies`).
+  Refusals: `noCopiesLeft`, `copiesGiven` (a whole voucher after copies went
+  out), `alreadyOnVoucher`, `copiesNotPossible`; a whole-line claim refuses
+  while holders exist, a copy claim without room answers `setsChanged`. A copy
+  claim moves no app design and copies no corrections. `giverState` gives
+  `copies: {total, free, given[], open[]}` per line; the redeem page, voucher
+  PDF and mails show "2 × " (`copiesPrefix`).
+- **Guards.** `orderLineSets` refuses a line with holders or open copy
+  vouchers, `orderLineSwap` one with holders; `deleteUserById` refuses a holder and a buyer whose
+  copies are held; the progress page closes once a copy is held.
+- **Admin (the qrsong toolkit's `qrsong gift`)**: `POST /admin/gift/vouchers`
+  (`paymentHasPlaylistId`, `copies`, names, message, locale: a voucher in the
+  buyer's name), `GET /admin/gift/vouchers/:id/pdf`, and
+  `POST /admin/playlist/:id/gift/return` with `holderUserId` takes one
+  holder's copies back (their voucher `returned`); without it, a line with
+  holders answers 400 `holderRequired`.
+- Tests: `test/unit/gift.test.ts`, `test/unit/line-owner-copies.test.ts`,
+  `test/integration/gift-copies.test.ts`.
+
+Deploy needs `prisma db push` (`line_copy_holders`, `gift_voucher_lines.copies`,
+`quizzes.userId`, `bingo_files.userId`) and `prisma generate`, then a restart.
+The frontend can follow: without it vouchers stay whole-line.
+
 ## Play rankings per order line (admin Analytics page)
 
 The frontend's admin Analytics page (`/dashboard/map`) ranks the most played

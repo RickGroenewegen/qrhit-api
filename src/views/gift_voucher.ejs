@@ -62,7 +62,7 @@
         <div class="body">
             <ul class="sets">
                 <% sets.forEach(function (set) { %>
-                    <li><%- t('set', { count: set.numberOfTracks, playlist: set.name }) %></li>
+                    <li><%= set.copies > 1 ? set.copies + ' × ' : '' %><%- t('set', { count: set.numberOfTracks, playlist: set.name }) %></li>
                 <% }) %>
             </ul>
             <% if (voucher.message) { %>

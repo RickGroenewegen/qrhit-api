@@ -64,6 +64,13 @@ export interface GiftMailSet {
   type: 'digital' | 'physical' | 'sheets';
   gamesEnabled: boolean;
   appDesign: boolean;
+  /** A copy gift: this many boxes of the set (src/gift.ts). Null: the whole set. */
+  copies?: number | null;
+}
+
+/** "2 × " before a set line given as two or more copies; nothing otherwise. */
+export function copiesPrefix(copies: number | null | undefined): string {
+  return copies && copies > 1 ? `${copies} × ` : '';
 }
 
 /** An order line in the help mail after an abandoned payment (src/abandonedPayments.ts). */
@@ -448,11 +455,13 @@ class Mail {
       currentYear: new Date().getFullYear(),
       translations,
       intro: this.translation.translate(`${template}.intro`, locale, subjectParams),
-      setLines: (params['sets'] as GiftMailSet[]).map((set) =>
-        this.translation.translate(`${template}.set`, locale, {
-          count: set.numberOfTracks,
-          playlist: set.name,
-        })
+      setLines: (params['sets'] as GiftMailSet[]).map(
+        (set) =>
+          copiesPrefix(set.copies) +
+          this.translation.translate(`${template}.set`, locale, {
+            count: set.numberOfTracks,
+            playlist: set.name,
+          })
       ),
     };
     try {

@@ -18,7 +18,7 @@ import Data from '../data';
 import Designer from '../designer';
 import Generator from '../generator';
 import GiftVouchers, { normalizeGiftCode } from '../gift';
-import { ownsLine } from '../lineOwner';
+import { ownsLine, roleOf } from '../lineOwner';
 
 const prisma = PrismaInstance.getInstance();
 const rateLimiter = LoginRateLimiter.getInstance();
@@ -948,7 +948,10 @@ export default async function accountRoutes(
           return;
         }
 
-        const lineInclude = {
+        // `bingoUserId`: whose bingo files come along (src/lineOwner.ts
+        // gameRowsWhere): null for the line's owner, the user's id for a
+        // copy holder, who sees only their own
+        const lineInclude = (bingoUserId: number | null) => ({
           playlist: {
             select: {
               playlistId: true,
@@ -959,11 +962,12 @@ export default async function accountRoutes(
           },
           extraDesigns: { select: CARD_DESIGN_SELECT, orderBy: { position: 'asc' as const } },
           bingoFiles: {
+            where: { userId: bingoUserId },
             orderBy: {
               createdAt: 'desc' as const,
             },
           },
-        };
+        });
 
         // Get all paid orders for this user with their playlists
         const payments = await prisma.payment.findMany({
@@ -973,7 +977,7 @@ export default async function accountRoutes(
           },
           include: {
             PaymentHasPlaylist: {
-              include: lineInclude,
+              include: lineInclude(null),
             },
           },
           orderBy: {
@@ -986,7 +990,17 @@ export default async function accountRoutes(
         const receivedLines = await prisma.paymentHasPlaylist.findMany({
           where: { ownerUserId: user.id, payment: { status: 'paid' } },
           include: {
-            ...lineInclude,
+            ...lineInclude(null),
+            payment: { select: { paymentId: true, finalized: true } },
+          },
+          orderBy: { id: 'desc' },
+        });
+        // Copies of a set given to this user (src/gift.ts copy vouchers): the
+        // line stays its owner's, this user holds some copies of it
+        const copyLines = await prisma.paymentHasPlaylist.findMany({
+          where: { copyHolders: { some: { userId: user.id } }, payment: { status: 'paid' } },
+          include: {
+            ...lineInclude(user.id),
             payment: { select: { paymentId: true, finalized: true } },
           },
           orderBy: { id: 'desc' },
@@ -1018,7 +1032,10 @@ export default async function accountRoutes(
         );
 
         // One set as the account page shows it. `finalized` is its order's.
-        const mapLine = (php: (typeof receivedLines)[number] | (typeof payments)[number]['PaymentHasPlaylist'][number], finalized: boolean) => ({
+        const mapLine = (
+          php: (typeof receivedLines)[number] | (typeof payments)[number]['PaymentHasPlaylist'][number],
+          finalized: boolean
+        ) => ({
           paymentHasPlaylistId: php.id, // Needed for bingo upgrade payment
           playlistId: php.playlist.playlistId,
           name: php.playlist.name,
@@ -1091,6 +1108,8 @@ export default async function accountRoutes(
                 giftBlockedReason: gift?.giftBlockedReason ?? null,
                 giftVoucher: gift?.voucher ?? null,
                 given: gift?.given ?? null,
+                // A line of two or more copies: given per copy (copy vouchers)
+                giftCopies: gift?.copies ?? null,
               };
               // A set given away is the recipient's: the giver keeps the
               // order and the invoice, nothing to download, design or play
@@ -1111,17 +1130,39 @@ export default async function accountRoutes(
 
         // Received gifts: the holder's own links (paymentId + their hash),
         // and no price, order number or invoice
-        const received = receivedLines.map((php) => {
-          const gift = receivedState.get(php.id);
-          return {
-            paymentId: php.payment.paymentId,
-            userHash: user.hash,
-            fromName: gift?.fromName ?? '',
-            message: gift?.message ?? null,
-            claimedAt: gift?.claimedAt ?? null,
-            playlist: mapLine(php, php.payment.finalized === true),
-          };
-        });
+        const received = [
+          ...receivedLines.map((php) => {
+            const gift = receivedState.get(php.id);
+            return {
+              paymentId: php.payment.paymentId,
+              userHash: user.hash,
+              fromName: gift?.fromName ?? '',
+              message: gift?.message ?? null,
+              claimedAt: gift?.claimedAt ?? null,
+              copies: null,
+              playlist: mapLine(php, php.payment.finalized === true),
+            };
+          }),
+          // A copy holder: the cards, their PDF and QRGames with their own
+          // bingo files; the design and the app design stay the owner's
+          ...copyLines.map((php) => {
+            const gift = receivedState.get(php.id);
+            return {
+              paymentId: php.payment.paymentId,
+              userHash: user.hash,
+              fromName: gift?.fromName ?? '',
+              message: gift?.message ?? null,
+              claimedAt: gift?.claimedAt ?? null,
+              copies: gift?.copies ?? 1,
+              playlist: {
+                ...mapLine(php, php.payment.finalized === true),
+                canChangeDesign: false,
+                appDesignMode: 'default',
+                appDesignKept: false,
+              },
+            };
+          }),
+        ];
 
         reply.send({
           success: true,
@@ -1169,11 +1210,17 @@ export default async function accountRoutes(
               select: { playlistId: true, serviceType: true, type: true, name: true, image: true },
             },
             extraDesigns: { select: CARD_DESIGN_SELECT, orderBy: { position: 'asc' } },
+            copyHolders: { select: { userId: true } },
           },
         });
-        // Whoever holds the set (src/lineOwner.ts): a received gift can be
-        // ordered again in its design, a set given away no longer
-        if (!user || !php || !ownsLine(php, user.id) || php.payment.status !== 'paid') {
+        // Whoever holds the set (src/lineOwner.ts): a received gift (or some
+        // of its boxes) can be ordered again in its design, a set given away no longer
+        if (
+          !user ||
+          !php ||
+          !roleOf(php, user.id, php.copyHolders.map((holder) => holder.userId)) ||
+          php.payment.status !== 'paid'
+        ) {
           reply.status(404).send({ success: false, error: 'orderNotFound' });
           return;
         }

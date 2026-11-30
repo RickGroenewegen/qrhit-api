@@ -13,13 +13,17 @@ import Quiz, { TrackRow, MAX_QUESTIONS } from '../quiz';
 import CacheInstance from '../cache';
 import { BASE64_IMAGE_BODY_LIMIT } from '../config/constants';
 import { Prisma } from '@prisma/client';
-import { lineOwnerSql } from '../lineOwner';
+import { gameRowUserId, gameRowsWhere, holdsLineSql, lineRoleSql, LineRole } from '../lineOwner';
 
 interface PlaylistInfoRow {
   playlistName: string;
   playlistId: string;
   playlistDbId: number;
   paymentHasPlaylistId: number;
+  /** The signed-in holder's users.id */
+  holderUserId: number;
+  /** Owner of the line or a copy holder (src/lineOwner.ts) */
+  lineRole: LineRole;
 }
 
 // Redis client for game rooms (separate from cache)
@@ -81,15 +85,18 @@ export default async function quizRoutes(
     userHash: string,
     playlistId: string
   ): Promise<{ success: boolean; playlistInfo?: PlaylistInfoRow; error?: string }> {
+    // The line's owner or a copy holder (src/lineOwner.ts): each makes quizzes of their own
     const result = await prisma.$queryRaw<PlaylistInfoRow[]>`
       SELECT
         pl.name as playlistName,
         pl.playlistId as playlistId,
         pl.id as playlistDbId,
-        php.id as paymentHasPlaylistId
+        php.id as paymentHasPlaylistId,
+        u.id as holderUserId,
+        ${lineRoleSql('php', 'p')} as lineRole
       FROM payments p
       JOIN payment_has_playlist php ON php.paymentId = p.id
-      JOIN users u ON u.id = ${lineOwnerSql('php', 'p')}
+      JOIN users u ON ${holdsLineSql('php', 'p')}
       JOIN playlists pl ON pl.id = php.playlistId
       WHERE p.paymentId = ${paymentId}
       AND u.hash = ${userHash}
@@ -173,6 +180,9 @@ export default async function quizRoutes(
    * Ownership helpers. A quiz belongs to whoever holds the order line it
    * hangs off of (src/lineOwner.ts: the buyer, or the recipient of a gift):
    *   quiz -> payment_has_playlist -> line owner
+   * A copy holder (some copies of the line, src/gift.ts) has quizzes of their
+   * own on it, which carry their user id; the owner's carry none. Each sees
+   * only their own.
    * The JWT carries the user's string `userId` (request.user.userId).
    */
   async function userOwnsQuiz(
@@ -184,26 +194,31 @@ export default async function quizRoutes(
       SELECT q.id FROM quizzes q
       JOIN payment_has_playlist php ON php.id = q.paymentHasPlaylistId
       JOIN payments p ON p.id = php.paymentId
-      JOIN users u ON u.id = ${lineOwnerSql('php', 'p')}
+      JOIN users u ON ${holdsLineSql('php', 'p')}
       WHERE q.id = ${quizId} AND u.userId = ${userId}
+      AND (
+        (q.userId IS NULL AND ${lineRoleSql('php', 'p')} = 'owner')
+        OR (q.userId = u.id AND ${lineRoleSql('php', 'p')} = 'copy')
+      )
       LIMIT 1
     `;
     return rows.length > 0;
   }
 
-  async function userOwnsPlaylistAssoc(
+  /** How the signed-in user holds the line, with their user id; null when not. */
+  async function userRoleOnLine(
     paymentHasPlaylistId: number,
     userId: string | undefined
-  ): Promise<boolean> {
-    if (!userId || !Number.isInteger(paymentHasPlaylistId)) return false;
-    const rows = await prisma.$queryRaw<{ id: number }[]>`
-      SELECT php.id FROM payment_has_playlist php
+  ): Promise<{ role: LineRole; userDbId: number } | null> {
+    if (!userId || !Number.isInteger(paymentHasPlaylistId)) return null;
+    const rows = await prisma.$queryRaw<{ id: number; lineRole: LineRole }[]>`
+      SELECT u.id, ${lineRoleSql('php', 'p')} AS lineRole FROM payment_has_playlist php
       JOIN payments p ON p.id = php.paymentId
-      JOIN users u ON u.id = ${lineOwnerSql('php', 'p')}
+      JOIN users u ON ${holdsLineSql('php', 'p')}
       WHERE php.id = ${paymentHasPlaylistId} AND u.userId = ${userId}
       LIMIT 1
     `;
-    return rows.length > 0;
+    return rows.length > 0 ? { role: rows[0].lineRole, userDbId: Number(rows[0].id) } : null;
   }
 
   // preHandler enforcing quiz ownership on :quizId routes. Runs after the
@@ -286,6 +301,10 @@ export default async function quizRoutes(
         }
 
         const { paymentHasPlaylistId, playlistDbId } = verification.playlistInfo;
+        const quizUserId = gameRowUserId(
+          verification.playlistInfo.lineRole,
+          Number(verification.playlistInfo.holderUserId)
+        );
 
         // Load tracks
         const tracks = await prisma.$queryRaw<TrackRow[]>`
@@ -371,6 +390,7 @@ export default async function quizRoutes(
             const quiz = await prisma.quiz.create({
               data: {
                 paymentHasPlaylistId,
+                userId: quizUserId,
                 name: name || `Quiz - ${new Date().toLocaleDateString()}`,
                 timerSeconds: timerSeconds || 20,
                 listeningSeconds: listeningSeconds || 8,
@@ -507,18 +527,17 @@ export default async function quizRoutes(
     async (request: any, reply: any) => {
       try {
         const { paymentHasPlaylistId } = request.params;
-        if (
-          !(await userOwnsPlaylistAssoc(
-            parseInt(paymentHasPlaylistId),
-            request.user?.userId
-          ))
-        ) {
+        const holder = await userRoleOnLine(parseInt(paymentHasPlaylistId), request.user?.userId);
+        if (!holder) {
           return reply
             .status(404)
             .send({ success: false, error: 'Not found' });
         }
         const quizzes = await prisma.quiz.findMany({
-          where: { paymentHasPlaylistId: parseInt(paymentHasPlaylistId) },
+          where: {
+            paymentHasPlaylistId: parseInt(paymentHasPlaylistId),
+            ...gameRowsWhere(holder.role, holder.userDbId),
+          },
           include: {
             _count: { select: { questions: true } },
           },

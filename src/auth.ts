@@ -100,9 +100,15 @@ export async function deleteUserById(
     // held by the recipient: deleting either would take it from the
     // recipient (the giver's orders cascade away) or fail on the line's
     // owner. Return the set to its buyer first (the dashboard can).
+    // The same for copies of a set (copy vouchers, line_copy_holders).
     const givenOrHeld = await prisma.paymentHasPlaylist.count({
       where: {
-        OR: [{ ownerUserId: id }, { ownerUserId: { not: null }, payment: { userId: id } }],
+        OR: [
+          { ownerUserId: id },
+          { ownerUserId: { not: null }, payment: { userId: id } },
+          { copyHolders: { some: { userId: id } } },
+          { copyHolders: { some: {} }, payment: { userId: id } },
+        ],
       },
     });
     if (givenOrHeld > 0) {

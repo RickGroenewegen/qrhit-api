@@ -60,7 +60,7 @@ export function setsRefusal(line: SetsState, amount: number): string | null {
   }
   if (!line.printerHold) return `put order ${line.orderId} on printer hold first, so nothing sends it while its sets change`;
   if (line.boxEnabled || line.boxQuantity > 0) return 'this line has gift boxes: their insert is made per set, change it by hand';
-  if (line.gifted) return 'this line was given as a gift: its owner is someone else than the buyer';
+  if (line.gifted) return 'this line (or some of its copies) was given as a gift: cancel or return that first';
   if (line.fast) return `order ${line.orderId} is an express order: its price has a surcharge per set, change it by hand`;
   if (amount === line.amount) return `the line already has ${amount} set${amount === 1 ? '' : 's'}`;
   return null;
@@ -146,6 +146,13 @@ export async function changeLineSets(
     include: {
       playlist: { select: { name: true, playlistId: true } },
       payment: true,
+      // Copies given or on an open copy voucher (src/gift.ts) count as given
+      _count: {
+        select: {
+          copyHolders: true,
+          giftVoucherLines: { where: { copies: { not: null }, voucher: { status: 'open' } } },
+        },
+      },
     },
   });
   if (!line) throw new LineSetsError(`no order line ${lineId}`, 404);
@@ -165,7 +172,10 @@ export async function changeLineSets(
       amount: line.amount,
       boxEnabled: !!line.boxEnabled,
       boxQuantity: line.boxQuantity,
-      gifted: line.ownerUserId != null && line.ownerUserId !== payment.userId,
+      gifted:
+        (line.ownerUserId != null && line.ownerUserId !== payment.userId) ||
+        line._count.copyHolders > 0 ||
+        line._count.giftVoucherLines > 0,
     },
     amount
   );

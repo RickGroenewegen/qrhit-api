@@ -11,6 +11,13 @@ import PrismaInstance from './prisma';
  * redeemed gift moves downloads, corrections, designs, games and app designs
  * in one go. test/unit/line-owner-single-source.test.ts fails on a new check
  * that reads payments.userId directly.
+ *
+ * Copy holders (line_copy_holders) are people given some of the copies of a
+ * line with amount >= 2. They never become its owner: the helpers above are
+ * the owner's alone, and a call site lets copy holders in on purpose with
+ * `holdsLineSql`, `heldLinesWhere` or `lineRole` (downloads, QRGames, My
+ * account, order again). Everything else (app design, card design,
+ * corrections, upgrades, mails) stays the owner's.
  */
 
 export interface LineOwnerFields {
@@ -49,6 +56,102 @@ export function lineOwnerSql(php = 'php', pay = 'pm'): Prisma.Sql {
     throw new Error('lineOwnerSql: invalid alias');
   }
   return Prisma.raw(`COALESCE(${php}.ownerUserId, ${pay}.userId)`);
+}
+
+// ─── Copy holders ────────────────────────────────────────────────────────
+
+/** How a user holds a line: its owner, or a holder of some of its copies. */
+export type LineRole = 'owner' | 'copy';
+
+function assertAliases(name: string, ...aliases: string[]): void {
+  if (aliases.some((alias) => !/^\w+$/.test(alias))) {
+    throw new Error(`${name}: invalid alias`);
+  }
+}
+
+/**
+ * The owner or a copy holder, in raw SQL: `JOIN users u ON ${holdsLineSql()}`
+ * where a call site lets copy holders in. The aliases are the query's own
+ * names for payment_has_playlist, payments and users.
+ */
+export function holdsLineSql(php = 'php', pay = 'pm', user = 'u'): Prisma.Sql {
+  assertAliases('holdsLineSql', php, pay, user);
+  return Prisma.raw(
+    `(${user}.id = COALESCE(${php}.ownerUserId, ${pay}.userId) OR EXISTS (` +
+      `SELECT 1 FROM line_copy_holders lbh WHERE lbh.paymentHasPlaylistId = ${php}.id AND lbh.userId = ${user}.id))`
+  );
+}
+
+/** 'owner' or 'copy' for the user joined by `holdsLineSql`, as a column. */
+export function lineRoleSql(php = 'php', pay = 'pm', user = 'u'): Prisma.Sql {
+  assertAliases('lineRoleSql', php, pay, user);
+  return Prisma.raw(
+    `CASE WHEN ${user}.id = COALESCE(${php}.ownerUserId, ${pay}.userId) THEN 'owner' ELSE 'copy' END`
+  );
+}
+
+/** Prisma filter for the lines a user owns or holds copies of. */
+export function heldLinesWhere(userId: number): Prisma.PaymentHasPlaylistWhereInput {
+  return {
+    OR: [
+      { ownerUserId: userId },
+      { ownerUserId: null, payment: { userId } },
+      { copyHolders: { some: { userId } } },
+    ],
+  };
+}
+
+/** The role, from the line and the user ids holding its copies. */
+export function roleOf(
+  line: LineOwnerFields,
+  userId: number,
+  copyHolderIds: readonly number[]
+): LineRole | null {
+  if (ownsLine(line, userId)) return 'owner';
+  return copyHolderIds.includes(userId) ? 'copy' : null;
+}
+
+/** How `userId` holds line `paymentHasPlaylistId`, or null. */
+export async function lineRole(
+  paymentHasPlaylistId: number,
+  userId: number,
+  db: PrismaClient | Prisma.TransactionClient = PrismaInstance.getInstance()
+): Promise<LineRole | null> {
+  const line = await db.paymentHasPlaylist.findUnique({
+    where: { id: paymentHasPlaylistId },
+    select: {
+      ownerUserId: true,
+      payment: { select: { userId: true } },
+      copyHolders: { where: { userId }, select: { userId: true } },
+    },
+  });
+  if (!line) return null;
+  return roleOf(line, userId, line.copyHolders.map((holder) => holder.userId));
+}
+
+/**
+ * Quizzes and bingo files of a line: the owner's carry no user id (so they
+ * move with a whole-line gift, as before copy gifts), a copy holder's carry
+ * theirs. Each sees only their own.
+ */
+export function gameRowsWhere(role: LineRole, userId: number): { userId: number | null } {
+  return { userId: role === 'owner' ? null : userId };
+}
+
+/** The `userId` a new quiz or bingo file of this holder is stored with. */
+export function gameRowUserId(role: LineRole, userId: number): number | null {
+  return role === 'owner' ? null : userId;
+}
+
+/** May a holder (role on the row's line) use this quiz or bingo file? */
+export function mayUseGameRow(
+  row: { userId: number | null },
+  role: LineRole | null,
+  userId: number
+): boolean {
+  if (role === 'owner') return row.userId === null;
+  if (role === 'copy') return row.userId === userId;
+  return false;
 }
 
 export interface OwnedLine {

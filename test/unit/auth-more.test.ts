@@ -72,7 +72,7 @@ describe('deleteUserById', () => {
     expect(prismaMock.user.delete).toHaveBeenCalledWith({ where: { id: 42 } });
   });
 
-  it('refuses a user who gave or holds a set given as a gift', async () => {
+  it('refuses a user who gave or holds a set (or copies of one) given as a gift', async () => {
     prismaMock.paymentHasPlaylist.count.mockResolvedValue(1);
     const result = await deleteUserById(42);
     expect(result.success).toBe(false);
@@ -80,7 +80,12 @@ describe('deleteUserById', () => {
     expect(prismaMock.user.delete).not.toHaveBeenCalled();
     expect(prismaMock.paymentHasPlaylist.count).toHaveBeenCalledWith({
       where: {
-        OR: [{ ownerUserId: 42 }, { ownerUserId: { not: null }, payment: { userId: 42 } }],
+        OR: [
+          { ownerUserId: 42 },
+          { ownerUserId: { not: null }, payment: { userId: 42 } },
+          { copyHolders: { some: { userId: 42 } } },
+          { copyHolders: { some: {} }, payment: { userId: 42 } },
+        ],
       },
     });
   });

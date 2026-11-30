@@ -16,7 +16,7 @@ import { isBusinessDeck } from '../trackMix';
 import { LOCALE_PRIMARY_COUNTRY, occasionSlug } from './giftOccasions';
 import { isProductPageIndexable } from './productPageLocales';
 import { DataDeps } from './types';
-import { lineOwnerSql } from '../lineOwner';
+import { holdsLineSql, lineRoleSql } from '../lineOwner';
 
 export async function getPDFFilepath(
   deps: DataDeps,
@@ -35,13 +35,15 @@ export async function getPDFFilepath(
   // answered "PDF not found" for good; it also skipped the user hash check,
   // so any hash downloaded a PDF that someone had downloaded before.
   // The hash is the line holder's (src/lineOwner.ts): a given set downloads
-  // with the recipient's links only.
+  // with the recipient's links only. A copy holder (some copies of the line,
+  // src/gift.ts) downloads the cards too, never the printer file.
   const result: any[] = await deps.prisma.$queryRaw`
     SELECT
       php.filename,
       php.filenameDigital,
       php.filenameDigitalDoubleSided,
-      pl.name
+      pl.name,
+      ${lineRoleSql()} AS lineRole
     FROM
       payment_has_playlist php
     INNER JOIN
@@ -49,7 +51,7 @@ export async function getPDFFilepath(
     INNER JOIN
       playlists pl ON php.playlistId = pl.id
     INNER JOIN
-      users u ON u.id = ${lineOwnerSql()}
+      users u ON ${holdsLineSql()}
     WHERE
       pm.paymentId = ${paymentId}
     AND
@@ -65,6 +67,9 @@ export async function getPDFFilepath(
   }
 
   const paymentHasPlaylist = result[0];
+  if (type == 'printer' && paymentHasPlaylist.lineRole !== 'owner') {
+    return null;
+  }
   let filename = '';
   let sanitizedFileName = deps.utils.generateFilename(
     paymentHasPlaylist.name

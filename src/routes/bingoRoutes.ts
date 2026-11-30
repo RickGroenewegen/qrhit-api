@@ -13,7 +13,7 @@ import Translation from '../translation';
 import Utils from '../utils';
 import CacheInstance from '../cache';
 import { resolveQrSubDir } from '../qrPaths';
-import { lineOwnerSql, ownsLine } from '../lineOwner';
+import { gameRowUserId, gameRowsWhere, holdsLineSql, lineOwnerSql, lineRole, lineRoleSql, LineRole, mayUseGameRow } from '../lineOwner';
 
 
 interface TrackRow {
@@ -32,6 +32,10 @@ interface PlaylistInfoRow {
   paymentHasPlaylistId: number;
   ownerUserId: number | null;
   qrSubDir: string | null;
+  /** The holder's users.id */
+  holderUserId: number;
+  /** Owner of the line or a copy holder (src/lineOwner.ts) */
+  lineRole: LineRole;
 }
 
 export default async function bingoRoutes(
@@ -65,10 +69,12 @@ export default async function bingoRoutes(
         pl.id as playlistDbId,
         php.id as paymentHasPlaylistId,
         php.ownerUserId as ownerUserId,
-        p.qrSubDir as qrSubDir
+        p.qrSubDir as qrSubDir,
+        u.id as holderUserId,
+        ${lineRoleSql('php', 'p')} as lineRole
       FROM payments p
       JOIN payment_has_playlist php ON php.paymentId = p.id
-      JOIN users u ON u.id = ${lineOwnerSql('php', 'p')}
+      JOIN users u ON ${holdsLineSql('php', 'p')}
       JOIN playlists pl ON pl.id = php.playlistId
       WHERE p.paymentId = ${paymentId}
       AND u.hash = ${userHash}
@@ -85,7 +91,8 @@ export default async function bingoRoutes(
   }
 
   /**
-   * Count today's bingo generations for a user (by userHash)
+   * Count today's bingo generations for a user (by userHash): on lines they
+   * own (no user id on the file) and their own as a copy holder
    */
   async function getTodayGenerationCount(userHash: string): Promise<number> {
     // Get start of today (UTC)
@@ -97,7 +104,7 @@ export default async function bingoRoutes(
       FROM bingo_files bf
       JOIN payment_has_playlist php ON php.id = bf.paymentHasPlaylistId
       JOIN payments p ON p.id = php.paymentId
-      JOIN users u ON u.id = ${lineOwnerSql('php', 'p')}
+      JOIN users u ON ((bf.userId IS NULL AND u.id = ${lineOwnerSql('php', 'p')}) OR bf.userId = u.id)
       WHERE u.hash = ${userHash}
       AND bf.createdAt >= ${today}
     `;
@@ -129,8 +136,9 @@ export default async function bingoRoutes(
       return { success: false, error: 'Bingo file not found' };
     }
 
-    // Check if the user holds the line of this bingo file (src/lineOwner.ts)
-    if (!ownsLine(bingoFile.paymentHasPlaylist, userId)) {
+    // The owner's files (no user id) or a copy holder's own (src/lineOwner.ts)
+    const role = await lineRole(bingoFile.paymentHasPlaylistId, userId);
+    if (!mayUseGameRow(bingoFile, role, userId)) {
       return { success: false, error: 'Unauthorized' };
     }
 
@@ -249,6 +257,7 @@ export default async function bingoRoutes(
       const existingBingoFiles = await prisma.bingoFile.findMany({
         where: {
           paymentHasPlaylistId: playlistInfo.paymentHasPlaylistId,
+          ...gameRowsWhere(playlistInfo.lineRole, Number(playlistInfo.holderUserId)),
         },
         orderBy: {
           createdAt: 'desc',
@@ -390,8 +399,8 @@ export default async function bingoRoutes(
       const bingoPdfFilename = `bingo_${hash}.pdf`;
       const hostCardsPdfFilename = `hostcards_${hash}.pdf`;
       const sanitizedPlaylistName = utils.generateFilename(playlistInfo.playlistName).substring(0, 50);
-      // A given set's zip does not carry the buyer's order id
-      const zipPrefix = playlistInfo.ownerUserId
+      // A given set's zip (or a copy holder's) does not carry the buyer's order id
+      const zipPrefix = playlistInfo.ownerUserId || playlistInfo.lineRole === 'copy'
         ? `g${playlistInfo.paymentHasPlaylistId}`
         : paymentId;
       const zipFilename = `${zipPrefix}_${sanitizedPlaylistName}_bingo_${hash}.zip`;
@@ -478,6 +487,7 @@ export default async function bingoRoutes(
       await prisma.bingoFile.create({
         data: {
           paymentHasPlaylistId: playlistInfo.paymentHasPlaylistId,
+          userId: gameRowUserId(playlistInfo.lineRole, Number(playlistInfo.holderUserId)),
           filename: zipFilename,
           contestants,
           rounds,

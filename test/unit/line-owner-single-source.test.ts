@@ -10,7 +10,9 @@ import path from 'path';
  * keep using it.
  *
  * - A hash check (`u.hash = ${...}`) must join its user through
- *   `lineOwnerSql()` in the lines above it.
+ *   `lineOwnerSql()` in the lines above it, or through `holdsLineSql()`
+ *   where the call site lets copy holders in (some copies of a line given by
+ *   a copy voucher, line_copy_holders).
  * - Every other buyer check (`p.userId = u.id`, `p.userId = ${...}`,
  *   `.payment.userId`, `payment: { userId`) is listed below with the reason
  *   it is the buyer's on purpose. A listed line that is gone fails too, so
@@ -33,8 +35,10 @@ const ALLOWED: Record<string, string> = {
     'the type of a line handed to ownsLine()',
   'mail.ts: payment: { userId?: number | null; locale?: string | null },':
     'the type of the payment giftedLineHolder() reads the holder against',
-  'auth.ts: OR: [{ ownerUserId: id }, { ownerUserId: { not: null }, payment: { userId: id } }],':
+  'auth.ts: { ownerUserId: { not: null }, payment: { userId: id } },':
     'deleteUserById refuses a giver whose sets were given away',
+  'auth.ts: { copyHolders: { some: {} }, payment: { userId: id } },':
+    'deleteUserById refuses a giver of whose sets copies were given away',
   'data/tracks.ts: AND (${userId} > 0 AND p.userId = ${userId} OR ${userId} = 0)':
     'getTracks only picks a deck id for QR links; callers that render a line pass its id',
   'routes/cardTemplateRoutes.ts: tracks = (await data.getTracks(line.playlistId, line.payment.userId, line.id)).slice(0, count);':
@@ -51,6 +55,8 @@ const ALLOWED: Record<string, string> = {
     'the redeem checks the set is still on the giver\'s order',
   'gift.ts: data: { userId: line.payment.userId },':
     'returning a set to its buyer gives the app design row back to the buyer',
+  'gift.ts: return this.createVoucher(line.payment.userId, line.payment.paymentId, [line.id], text, copies);':
+    'an admin makes a voucher in the name of the buyer, who alone can give the order\'s sets',
 };
 
 // Hash checks against the buyer on purpose, with the reason
@@ -81,7 +87,11 @@ describe('line owner single source', () => {
       }
       if (HASH_CHECK.test(text)) {
         const above = lines.slice(Math.max(0, index - OWNER_JOIN_WINDOW), index).join('\n');
-        if (!above.includes('lineOwnerSql(') && !(`${relative}: ${text}` in ALLOWED_HASH_CHECKS)) {
+        if (
+          !above.includes('lineOwnerSql(') &&
+          !above.includes('holdsLineSql(') &&
+          !(`${relative}: ${text}` in ALLOWED_HASH_CHECKS)
+        ) {
           unjoinedHashChecks.push(`${relative}:${index + 1}: ${text}`);
         }
       }

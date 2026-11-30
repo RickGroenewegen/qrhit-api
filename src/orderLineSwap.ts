@@ -80,6 +80,8 @@ export async function swapLinePlaylist(lineId: number, newSpotifyId: string, app
       numberOfTracks: true,
       price: true,
       ownerUserId: true,
+      // Copies given (src/gift.ts): their holders' cards play this playlist too
+      _count: { select: { copyHolders: true } },
       allowDuplicates: true,
       playlist: { select: { id: true, playlistId: true, name: true, slug: true, featured: true, serviceType: true } },
       payment: {
@@ -104,7 +106,7 @@ export async function swapLinePlaylist(lineId: number, newSpotifyId: string, app
       sentToPrinter: !!line.payment.sentToPrinter,
       printApiOrderId: line.payment.printApiOrderId,
       type: line.type,
-      gifted: line.ownerUserId !== null,
+      gifted: line.ownerUserId !== null || line._count.copyHolders > 0,
       serviceType: line.playlist.serviceType,
       currentSpotifyId: line.playlist.playlistId,
     },

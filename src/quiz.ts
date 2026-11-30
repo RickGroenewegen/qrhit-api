@@ -398,12 +398,14 @@ class Quiz {
     const weekAgo = new Date();
     weekAgo.setDate(weekAgo.getDate() - 7);
 
+    // The quizzes this user made: on lines they own (no user id on the quiz)
+    // and, as a copy holder, their own (src/lineOwner.ts gameRowsWhere)
     const count = await this.prisma.$queryRaw<[{ count: bigint }]>`
       SELECT COUNT(*) as count
       FROM quizzes q
       JOIN payment_has_playlist php ON php.id = q.paymentHasPlaylistId
       JOIN payments p ON p.id = php.paymentId
-      JOIN users u ON u.id = ${lineOwnerSql('php', 'p')}
+      JOIN users u ON ((q.userId IS NULL AND u.id = ${lineOwnerSql('php', 'p')}) OR q.userId = u.id)
       WHERE u.hash = ${userHash}
       AND q.useAi = 1
       AND q.createdAt >= ${weekAgo}

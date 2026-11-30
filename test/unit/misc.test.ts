@@ -200,7 +200,7 @@ describe('getPDFFilepath', () => {
 
   it('returns object with "printer_" prefix in fileName for printer type', async () => {
     process.env['PUBLIC_DIR'] = '/public';
-    const dbRow = { filename: 'printer_file.pdf', filenameDigital: 'digital_file.pdf', name: 'My Playlist' };
+    const dbRow = { filename: 'printer_file.pdf', filenameDigital: 'digital_file.pdf', name: 'My Playlist', lineRole: 'owner' };
     const deps = makeDeps({
       utils: { isTrustedIp: vi.fn(() => true), generateFilename: vi.fn(() => 'My_Playlist') },
       cache: { get: vi.fn(async () => null), set: vi.fn(), del: vi.fn(), delPattern: vi.fn(), executeCommand: vi.fn() },
@@ -210,6 +210,20 @@ describe('getPDFFilepath', () => {
     expect(result).not.toBeNull();
     expect(result!.fileName).toBe('printer_My_Playlist.pdf');
     expect(result!.filePath).toBe('/public/pdf/printer_file.pdf');
+  });
+
+  it('gives a copy holder the digital PDF but never the printer PDF', async () => {
+    process.env['PUBLIC_DIR'] = '/public';
+    const dbRow = { filename: 'printer_file.pdf', filenameDigital: 'digital_file.pdf', name: 'My Playlist', lineRole: 'copy' };
+    const deps = () =>
+      makeDeps({
+        utils: { isTrustedIp: vi.fn(() => true), generateFilename: vi.fn(() => 'My_Playlist') },
+        cache: { get: vi.fn(async () => null), set: vi.fn(), del: vi.fn(), delPattern: vi.fn(), executeCommand: vi.fn() },
+        prisma: { $queryRaw: vi.fn(async () => [dbRow]) },
+      });
+    expect(await getPDFFilepath(deps(), '10.0.0.1', 'PAY1', 'HASH1', 'PL1', 'printer')).toBeNull();
+    const digital = await getPDFFilepath(deps(), '10.0.0.1', 'PAY1', 'HASH1', 'PL1', 'digital');
+    expect(digital!.filePath).toBe('/public/pdf/digital_file.pdf');
   });
 
   it('returns object with filenameDigital for non-printer type', async () => {

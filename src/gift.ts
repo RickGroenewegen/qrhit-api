@@ -28,6 +28,15 @@ import { SITE_LOCALES } from './data/shared/shared-data.generated';
  *
  * Nothing reaches the recipient before they redeem: QRSong! never mails them
  * and the redeem page shows no price, order number or invoice.
+ *
+ * Copy gifts: a printed line with amount >= 2 (two gift copies of the same
+ * cards) can also be given per copy. A copy voucher carries `copies` of exactly
+ * one line; redeeming it makes the recipient a copy holder
+ * (line_copy_holders) next to the line's owner, who keeps the line, its app
+ * design and the copies not given. Every copy has the same QR codes
+ * (/qr2/<track>/<line>), so the line can never be split: see
+ * src/lineOwner.ts for what a copy holder may use. A voucher for every copy of
+ * a line with nothing given yet is a whole-line voucher as before.
  */
 
 // ─── Codes ──────────────────────────────────────────────────────────────
@@ -137,6 +146,68 @@ export function giftEligibility(
   return line.payment.sentToPrinter ? { ok: true } : no('notPrinted');
 }
 
+// ─── Copies ─────────────────────────────────────────────────────────────
+
+/** A line's copies as the vouchers and copy holders stand. */
+export interface CopyState {
+  /** payment_has_playlist.amount: copies (sets) printed */
+  amount: number;
+  /** Copies held by copy holders */
+  held: number;
+  /** Copies on open copy vouchers */
+  onOpenVouchers: number;
+  /** A whole-line voucher for it is open */
+  wholeOpen: boolean;
+  /** The whole line was given (ownerUserId is set) */
+  givenWhole: boolean;
+}
+
+/** Whether a line can be given per copy: printed (physical or sheets), two or more. */
+export function canGiveCopies(line: { type: string; amount: number }): boolean {
+  return line.type === 'physical' && line.amount >= 2;
+}
+
+/** Copies of the line that can still go on a copy voucher. */
+export function freeCopies(state: CopyState): number {
+  if (state.givenWhole || state.wholeOpen) return 0;
+  return Math.max(0, state.amount - state.held - state.onOpenVouchers);
+}
+
+export type CopyPlanRefusal = 'copiesNotPossible' | 'noCopiesLeft' | 'alreadyOnVoucher' | 'copiesGiven';
+
+/**
+ * What a voucher for this line becomes. `copies` null asks for the whole line
+ * (what My account sent before copy gifts); a number asks for that many copies.
+ * All copies of a line with nothing given and nothing on a voucher is the
+ * whole line (copies null): ownership moves, as before. Eligibility
+ * (giftEligibility) is checked apart.
+ */
+export function planVoucherCopies(
+  line: { type: string; amount: number },
+  state: CopyState,
+  copies: number | null
+): { ok: true; copies: number | null } | { ok: false; reason: CopyPlanRefusal } {
+  const untouched = state.held === 0 && state.onOpenVouchers === 0 && !state.wholeOpen;
+  if (copies === null || (copies === line.amount && untouched)) {
+    if (state.wholeOpen) return { ok: false, reason: 'alreadyOnVoucher' };
+    if (!untouched) return { ok: false, reason: 'copiesGiven' };
+    return { ok: true, copies: null };
+  }
+  if (!Number.isInteger(copies) || copies < 1 || copies > line.amount || !canGiveCopies(line)) {
+    return { ok: false, reason: 'copiesNotPossible' };
+  }
+  if (copies > freeCopies(state)) return { ok: false, reason: 'noCopiesLeft' };
+  return { ok: true, copies };
+}
+
+/** `copies` from a request body: absent is the whole line, else a whole number. */
+export function parseCopies(value: unknown): number | null {
+  if (value === undefined || value === null || value === '') return null;
+  const copies = Number(value);
+  if (!Number.isInteger(copies) || copies < 1) throw new GiftError(400, 'copiesNotPossible');
+  return copies;
+}
+
 // ─── What happens to the app design ─────────────────────────────────────
 
 /** What the redeem did with a line's app design (gift_voucher_lines.appDesignCarried). */
@@ -241,6 +312,16 @@ export interface VoucherSummary {
   createdAt: Date;
   claimedAt: Date | null;
   paymentHasPlaylistIds: number[];
+  /** A copy voucher: this many copies of its one line. Null: whole sets. */
+  copies: number | null;
+}
+
+/** A line's copy gifts for My account (lines that can be given per copy). */
+export interface CopyGiftState {
+  total: number;
+  free: number;
+  given: { recipientName: string; copies: number; claimedAt: Date | null }[];
+  open: VoucherSummary[];
 }
 
 /** One set as the redeem page shows it: what it is, never what it cost. */
@@ -254,6 +335,8 @@ export interface GiftSetView {
   design: Record<string, unknown>;
   eco: boolean;
   doubleSided: boolean;
+  /** A copy voucher: this many copies of the set. Null: the whole set. */
+  copies: number | null;
 }
 
 export type RedeemInfo =
@@ -269,6 +352,7 @@ const LINE_SELECT = {
   blocked: true,
   suggestionsPending: true,
   ownerUserId: true,
+  amount: true,
   numberOfTracks: true,
   gamesEnabled: true,
   eco: true,
@@ -315,7 +399,48 @@ function summary(voucher: any): VoucherSummary {
     createdAt: voucher.createdAt,
     claimedAt: voucher.claimedAt,
     paymentHasPlaylistIds: (voucher.lines || []).map((l: any) => l.paymentHasPlaylistId),
+    copies: (voucher.lines || []).find((l: any) => l.copies != null)?.copies ?? null,
   };
+}
+
+/** Vouchers' lines as `summary` reads them. */
+const VOUCHER_LINES = { lines: { select: { paymentHasPlaylistId: true, copies: true } } } as const;
+
+type Db = Prisma.TransactionClient | ReturnType<typeof PrismaInstance.getInstance>;
+
+/**
+ * The copy state of these lines (amount and ownerUserId from `lines`), from
+ * the copy holders and the open vouchers. Inside a transaction, lock the lines
+ * first: createVoucher and claim count on it.
+ */
+async function copyStates(
+  db: Db,
+  lines: { id: number; amount: number; ownerUserId: number | null }[]
+): Promise<Map<number, CopyState>> {
+  const ids = lines.map((line) => line.id);
+  const [held, open] = await Promise.all([
+    db.lineCopyHolder.groupBy({
+      by: ['paymentHasPlaylistId'],
+      where: { paymentHasPlaylistId: { in: ids } },
+      _sum: { copies: true },
+    }),
+    db.giftVoucherLine.findMany({
+      where: { paymentHasPlaylistId: { in: ids }, voucher: { status: 'open' } },
+      select: { paymentHasPlaylistId: true, copies: true },
+    }),
+  ]);
+  const states = new Map<number, CopyState>();
+  for (const line of lines) {
+    const onLine = open.filter((row) => row.paymentHasPlaylistId === line.id);
+    states.set(line.id, {
+      amount: line.amount,
+      held: held.find((row) => row.paymentHasPlaylistId === line.id)?._sum.copies ?? 0,
+      onOpenVouchers: onLine.reduce((sum, row) => sum + (row.copies ?? 0), 0),
+      wholeOpen: onLine.some((row) => row.copies === null),
+      givenWhole: line.ownerUserId !== null,
+    });
+  }
+  return states;
 }
 
 const VOUCHER_DIR = 'gift-vouchers';
@@ -359,108 +484,162 @@ class GiftVouchers {
         giftBlockedReason: GiftBlockReason | null;
         voucher: VoucherSummary | null;
         given: { recipientName: string; claimedAt: Date | null } | null;
+        copies: CopyGiftState | null;
       }
     >
   > {
     const state = new Map();
     if (paymentDbIds.length === 0) return state;
-    const [lines, vouchers] = await Promise.all([
+    const [lines, vouchers, holders] = await Promise.all([
       this.prisma.paymentHasPlaylist.findMany({
         where: { paymentId: { in: paymentDbIds } },
         select: LINE_SELECT,
       }),
       this.prisma.giftVoucher.findMany({
         where: { paymentId: { in: paymentDbIds }, status: { in: ['open', 'claimed'] } },
-        include: { lines: { select: { paymentHasPlaylistId: true } } },
+        include: VOUCHER_LINES,
         orderBy: { createdAt: 'desc' },
+      }),
+      this.prisma.lineCopyHolder.findMany({
+        where: { paymentHasPlaylist: { paymentId: { in: paymentDbIds } } },
+        include: { voucher: { select: { recipientName: true, claimedAt: true } } },
+        orderBy: { id: 'asc' },
       }),
     ]);
     for (const line of lines) {
       const eligibility = eligibilityOf(line);
-      const open = vouchers.find(
-        (v) => v.status === 'open' && v.lines.some((l) => l.paymentHasPlaylistId === line.id)
-      );
+      const voucherLine = (v: (typeof vouchers)[number]) =>
+        v.lines.find((l) => l.paymentHasPlaylistId === line.id);
+      const openOnLine = vouchers.filter((v) => v.status === 'open' && voucherLine(v));
+      const openWhole = openOnLine.find((v) => voucherLine(v)!.copies === null);
+      const openCopies = openOnLine.filter((v) => voucherLine(v)!.copies !== null);
+      const lineHolders = holders.filter((h) => h.paymentHasPlaylistId === line.id);
+      const copyState: CopyState = {
+        amount: line.amount,
+        held: lineHolders.reduce((sum, h) => sum + h.copies, 0),
+        onOpenVouchers: openCopies.reduce((sum, v) => sum + (voucherLine(v)!.copies ?? 0), 0),
+        wholeOpen: !!openWhole,
+        givenWhole: line.ownerUserId !== null,
+      };
+      const perCopy = canGiveCopies(line) && line.ownerUserId === null;
       const claimed =
         line.ownerUserId !== null
           ? vouchers.find(
               (v) =>
                 v.status === 'claimed' &&
                 v.recipientUserId === line.ownerUserId &&
-                v.lines.some((l) => l.paymentHasPlaylistId === line.id)
+                voucherLine(v)
             )
           : undefined;
       state.set(line.id, {
-        giftable: eligibility.ok && !open,
+        giftable: eligibility.ok && (perCopy ? freeCopies(copyState) > 0 : !openWhole),
         giftBlockedReason: eligibility.ok ? null : eligibility.reason,
-        voucher: open ? summary(open) : null,
+        // One open voucher for My account before copy gifts: the whole-line
+        // one, else the first copy voucher
+        voucher: openWhole ? summary(openWhole) : openCopies[0] ? summary(openCopies[0]) : null,
         given:
           line.ownerUserId !== null
             ? { recipientName: claimed?.recipientName ?? '', claimedAt: claimed?.claimedAt ?? null }
             : null,
+        copies: perCopy
+          ? {
+              total: line.amount,
+              free: freeCopies(copyState),
+              given: lineHolders.map((h) => ({
+                recipientName: h.voucher.recipientName,
+                copies: h.copies,
+                claimedAt: h.voucher.claimedAt,
+              })),
+              open: openCopies.map(summary),
+            }
+          : null,
       });
     }
     return state;
   }
 
-  /** Make a voucher for `paymentHasPlaylistIds` of the giver's order `paymentId` (Mollie id). */
+  /**
+   * Make a voucher for `paymentHasPlaylistIds` of the giver's order
+   * `paymentId` (Mollie id). `copies` (parseCopies) makes a copy voucher of its
+   * one line; null gives the sets whole. Under a row lock on the lines, so
+   * two vouchers never take the same copy.
+   */
   public async createVoucher(
     giverUserId: number,
     paymentId: string,
     paymentHasPlaylistIds: unknown,
-    text: VoucherTextInput
+    text: VoucherTextInput,
+    copies: number | null = null
   ): Promise<VoucherSummary> {
     const ids = Array.isArray(paymentHasPlaylistIds)
       ? [...new Set(paymentHasPlaylistIds.map((id) => Number(id)).filter((id) => Number.isInteger(id)))]
       : [];
     if (ids.length === 0) throw new GiftError(400, 'noSets');
-
-    const lines = await this.prisma.paymentHasPlaylist.findMany({
-      where: { id: { in: ids } },
-      select: LINE_SELECT,
-    });
-    if (
-      lines.length !== ids.length ||
-      lines.some((line) => line.payment.paymentId !== paymentId || line.payment.userId !== giverUserId)
-    ) {
-      throw new GiftError(404, 'orderNotFound');
-    }
-    for (const line of lines) {
-      const eligibility = eligibilityOf(line);
-      if (!eligibility.ok) throw new GiftError(409, eligibility.reason);
-    }
+    if (copies !== null && ids.length !== 1) throw new GiftError(400, 'copiesOneSet');
 
     let voucher: any = null;
     for (let attempt = 0; !voucher; attempt++) {
       try {
-        voucher = await this.prisma.giftVoucher.create({
-          data: {
-            code: generateGiftCode(),
-            paymentId: lines[0].payment.id,
-            giverUserId,
-            giverName: text.fromName,
-            recipientName: text.recipientName,
-            message: text.message,
-            locale: text.locale,
-            lines: {
-              create: lines.map((line) => ({ paymentHasPlaylistId: line.id, openLineId: line.id })),
+        voucher = await this.prisma.$transaction(async (tx) => {
+          await tx.$queryRaw`SELECT id FROM payment_has_playlist WHERE id IN (${Prisma.join(ids)}) FOR UPDATE`;
+          const lines = await tx.paymentHasPlaylist.findMany({
+            where: { id: { in: ids } },
+            select: LINE_SELECT,
+          });
+          if (
+            lines.length !== ids.length ||
+            lines.some((line) => line.payment.paymentId !== paymentId || line.payment.userId !== giverUserId)
+          ) {
+            throw new GiftError(404, 'orderNotFound');
+          }
+          for (const line of lines) {
+            const eligibility = eligibilityOf(line);
+            if (!eligibility.ok) throw new GiftError(409, eligibility.reason);
+          }
+          const states = await copyStates(tx, lines);
+          const planned = lines.map((line) => {
+            const plan = planVoucherCopies(line, states.get(line.id)!, copies);
+            if (!plan.ok) throw new GiftError(409, plan.reason);
+            return { line, copies: plan.copies };
+          });
+          return tx.giftVoucher.create({
+            data: {
+              code: generateGiftCode(),
+              paymentId: lines[0].payment.id,
+              giverUserId,
+              giverName: text.fromName,
+              recipientName: text.recipientName,
+              message: text.message,
+              locale: text.locale,
+              lines: {
+                create: planned.map(({ line, copies: lineCopies }) =>
+                  lineCopies === null
+                    ? { paymentHasPlaylistId: line.id, openLineId: line.id }
+                    : { paymentHasPlaylistId: line.id, copies: lineCopies }
+                ),
+              },
             },
-          },
-          include: { lines: { select: { paymentHasPlaylistId: true } } },
+            include: VOUCHER_LINES,
+          });
         });
       } catch (error: any) {
         const target = String(error?.meta?.target || '');
         if (error?.code === 'P2002' && target.includes('openLineId')) {
           throw new GiftError(409, 'alreadyOnVoucher');
         }
+        // Another code drawn on a collision (31^12 codes: practically never)
         if (error?.code !== 'P2002' || attempt >= 3) throw error;
       }
     }
 
+    const copyNote = summary(voucher).copies;
     this.logger.log(
       color.blue.bold(
         `Gift voucher ${white.bold(String(voucher.id))} made by user ${white.bold(
           String(giverUserId)
-        )} for ${white.bold(String(ids.length))} set(s)`
+        )} for ${white.bold(String(ids.length))} set(s)${
+          copyNote !== null ? ` (${white.bold(String(copyNote))} copy/copies)` : ''
+        }`
       )
     );
     await this.renderPdf(voucher.id).catch((error) =>
@@ -488,7 +667,7 @@ class GiftVouchers {
         message: text.message,
         locale: text.locale,
       },
-      include: { lines: { select: { paymentHasPlaylistId: true } } },
+      include: VOUCHER_LINES,
     });
     await this.renderPdf(voucherId).catch((error) =>
       this.logger.log(color.yellow.bold(`Gift voucher PDF postponed: ${white.bold(error.message)}`))
@@ -549,7 +728,7 @@ class GiftVouchers {
   public async renderPdf(voucherId: number): Promise<string> {
     const voucher = await this.prisma.giftVoucher.findUnique({
       where: { id: voucherId },
-      include: { lines: { select: { paymentHasPlaylistId: true } } },
+      include: VOUCHER_LINES,
     });
     if (!voucher) throw new GiftError(404, 'voucherNotFound');
 
@@ -634,11 +813,13 @@ class GiftVouchers {
     return {
       voucher,
       code: formatGiftCode(voucher.code),
-      sets: voucher.lines.map(({ paymentHasPlaylist: line }, index) => ({
+      sets: voucher.lines.map(({ paymentHasPlaylist: line, copies }, index) => ({
         name: line.playlist.name,
         numberOfTracks: line.numberOfTracks,
         type: lineType(line),
         picture: pictures[index],
+        // A copy voucher: the view prints "2 × " before the set line from two copies on
+        copies: copies ?? null,
       })),
       hasPrinted: voucher.lines.some(({ paymentHasPlaylist: line }) => line.type === 'physical'),
       qr: qrSvg(redeemUrl),
@@ -701,7 +882,8 @@ class GiftVouchers {
       fromName: voucher.giverName,
       message: voucher.message,
       locale: voucher.locale,
-      sets: voucher.lines.map(({ paymentHasPlaylist: line }) => {
+      sets: voucher.lines.map((voucherLine) => {
+        const line = voucherLine.paymentHasPlaylist;
         const plan = planAppDesignTransfer({
           override: line.appDesign
             ? { mode: line.appDesign.mode, hasTheme: line.appDesign.theme !== null }
@@ -715,10 +897,12 @@ class GiftVouchers {
           numberOfTracks: line.numberOfTracks,
           type: lineType(line),
           gamesEnabled: line.gamesEnabled,
-          appDesign: plan.keepActive,
+          // A copy voucher carries no app design: the line's stays the owner's
+          appDesign: voucherLine.copies === null ? plan.keepActive : false,
           design: pickCardDesign(line) as unknown as Record<string, unknown>,
           eco: line.eco,
           doubleSided: line.doubleSided,
+          copies: voucherLine.copies ?? null,
         };
       }),
     };
@@ -753,7 +937,7 @@ class GiftVouchers {
 
         const voucherLines = await tx.giftVoucherLine.findMany({
           where: { giftVoucherId: voucherId },
-          select: { id: true, paymentHasPlaylistId: true },
+          select: { id: true, paymentHasPlaylistId: true, copies: true },
         });
         const ids = voucherLines.map((l) => l.paymentHasPlaylistId);
         await tx.$queryRaw`SELECT id FROM payment_has_playlist WHERE id IN (${Prisma.join(ids)}) FOR UPDATE`;
@@ -771,7 +955,41 @@ class GiftVouchers {
             throw new GiftError(409, eligibility.reason === 'correctionsPending' ? 'notReadyYet' : 'setsChanged');
           }
         }
+        const states = await copyStates(tx, lines);
 
+        // A copy voucher (one line): the recipient becomes a copy holder next
+        // to the owner. The line, its app design and its other copies stay.
+        const copyLine = voucherLines.length === 1 && voucherLines[0].copies !== null ? voucherLines[0] : null;
+        if (copyLine) {
+          const line = lines[0];
+          const state = states.get(line.id)!;
+          // This voucher's own copies are reserved in onOpenVouchers
+          const room = line.amount - state.held - (state.onOpenVouchers - copyLine.copies!);
+          if (state.givenWhole || state.wholeOpen || !canGiveCopies(line) || copyLine.copies! > room) {
+            throw new GiftError(409, 'setsChanged');
+          }
+          await tx.lineCopyHolder.create({
+            data: {
+              paymentHasPlaylistId: line.id,
+              userId: recipientUserId,
+              copies: copyLine.copies!,
+              giftVoucherId: voucherId,
+            },
+          });
+          await tx.giftVoucherLine.update({
+            where: { id: copyLine.id },
+            data: { openLineId: null, appDesignCarried: 'none' },
+          });
+          await tx.giftVoucher.update({
+            where: { id: voucherId },
+            data: { status: 'claimed', recipientUserId, claimedAt: new Date() },
+          });
+          return { replay: false, voucherId };
+        }
+
+        // A whole-line voucher: never on a line with copy holders (createVoucher
+        // refuses it, this is the same check under the lock)
+        if ([...states.values()].some((state) => state.held > 0)) throw new GiftError(409, 'setsChanged');
         const moved = await tx.paymentHasPlaylist.updateMany({
           where: { id: { in: ids }, ownerUserId: null },
           data: { ownerUserId: recipientUserId },
@@ -889,12 +1107,13 @@ class GiftVouchers {
       },
     });
     if (!voucher || !voucher.recipient) return;
-    const sets = voucher.lines.map(({ paymentHasPlaylist: line, appDesignCarried }) => ({
+    const sets = voucher.lines.map(({ paymentHasPlaylist: line, appDesignCarried, copies }) => ({
       name: line.playlist.name,
       numberOfTracks: line.numberOfTracks,
       type: lineType(line),
       gamesEnabled: line.gamesEnabled,
       appDesign: appDesignCarried === 'moved' || appDesignCarried === 'copied',
+      copies: copies ?? null,
     }));
     const mail = Mail.getInstance();
     await mail
@@ -919,21 +1138,29 @@ class GiftVouchers {
       .catch((error: any) => this.logger.log(color.red.bold(`Gift redeemed mail: ${white.bold(error.message)}`)));
   }
 
-  /** The gifts a user received, per line: from whom, the message and when. */
+  /**
+   * The gifts a user received, per line: from whom, the message and when, and
+   * for copy gifts how many copies (added up over their copy vouchers).
+   */
   public async receivedState(
     userId: number
-  ): Promise<Map<number, { fromName: string; message: string | null; claimedAt: Date | null }>> {
+  ): Promise<
+    Map<number, { fromName: string; message: string | null; claimedAt: Date | null; copies: number | null }>
+  > {
     const vouchers = await this.prisma.giftVoucher.findMany({
       where: { recipientUserId: userId, status: 'claimed' },
-      include: { lines: { select: { paymentHasPlaylistId: true } } },
+      include: VOUCHER_LINES,
+      orderBy: { claimedAt: 'asc' },
     });
     const state = new Map();
     for (const voucher of vouchers) {
       for (const line of voucher.lines) {
+        const earlier = state.get(line.paymentHasPlaylistId);
         state.set(line.paymentHasPlaylistId, {
           fromName: voucher.giverName,
           message: voucher.message,
           claimedAt: voucher.claimedAt,
+          copies: line.copies === null ? null : (earlier?.copies ?? 0) + line.copies,
         });
       }
     }
@@ -948,13 +1175,21 @@ class GiftVouchers {
    * voucher stays as history, marked `returned` once none of its sets is
    * given any more.
    */
-  public async returnToBuyer(paymentHasPlaylistId: number): Promise<void> {
+  public async returnToBuyer(paymentHasPlaylistId: number, holderUserId: number | null = null): Promise<void> {
+    if (holderUserId !== null) return this.returnCopies(paymentHasPlaylistId, holderUserId);
     await this.prisma.$transaction(async (tx) => {
       const line = await tx.paymentHasPlaylist.findUnique({
         where: { id: paymentHasPlaylistId },
-        select: { id: true, ownerUserId: true, payment: { select: { userId: true } } },
+        select: {
+          id: true,
+          ownerUserId: true,
+          payment: { select: { userId: true } },
+          _count: { select: { copyHolders: true } },
+        },
       });
       if (!line) throw new GiftError(404, 'orderNotFound');
+      // Copies of it were given: say whose (returnCopies), never guess
+      if (line.ownerUserId === null && line._count.copyHolders > 0) throw new GiftError(400, 'holderRequired');
       if (line.ownerUserId === null) return;
       await tx.paymentHasPlaylist.update({ where: { id: line.id }, data: { ownerUserId: null } });
       await tx.appDesign.updateMany({
@@ -978,6 +1213,60 @@ class GiftVouchers {
     this.logger.log(
       color.yellow.bold(`Gifted set ${white.bold(String(paymentHasPlaylistId))} returned to its buyer`)
     );
+  }
+
+  /**
+   * Take a copy holder's copies of a line back (a mistake, a dispute): they
+   * lose the set, its PDF and QRGames; their own quizzes and bingo files stay
+   * stored but unreachable. Their copy vouchers become `returned`.
+   */
+  private async returnCopies(paymentHasPlaylistId: number, holderUserId: number): Promise<void> {
+    const removed = await this.prisma.$transaction(async (tx) => {
+      const rows = await tx.lineCopyHolder.findMany({
+        where: { paymentHasPlaylistId, userId: holderUserId },
+        select: { id: true, giftVoucherId: true, copies: true },
+      });
+      if (rows.length === 0) throw new GiftError(404, 'holderNotFound');
+      await tx.lineCopyHolder.deleteMany({ where: { id: { in: rows.map((row) => row.id) } } });
+      await tx.giftVoucher.updateMany({
+        where: { id: { in: rows.map((row) => row.giftVoucherId) }, status: 'claimed' },
+        data: { status: 'returned' },
+      });
+      return rows.reduce((sum, row) => sum + row.copies, 0);
+    });
+    this.logger.log(
+      color.yellow.bold(
+        `${white.bold(String(removed))} copy/copies of set ${white.bold(String(paymentHasPlaylistId))} taken back from user ${white.bold(
+          String(holderUserId)
+        )}`
+      )
+    );
+  }
+
+  // ── Admin: on the buyer's behalf (the qrsong toolkit) ──
+
+  /** Make a voucher in the buyer's name for one line (`copies`: a copy voucher). */
+  public async createVoucherForBuyer(
+    paymentHasPlaylistId: number,
+    text: VoucherTextInput,
+    copies: number | null
+  ): Promise<VoucherSummary> {
+    const line = await this.prisma.paymentHasPlaylist.findUnique({
+      where: { id: paymentHasPlaylistId },
+      select: { id: true, payment: { select: { paymentId: true, userId: true } } },
+    });
+    if (!line) throw new GiftError(404, 'orderNotFound');
+    return this.createVoucher(line.payment.userId, line.payment.paymentId, [line.id], text, copies);
+  }
+
+  /** The voucher PDF for an admin, made now when it is missing. */
+  public async voucherPdfForAdmin(voucherId: number): Promise<{ file: string; filename: string }> {
+    const voucher = await this.prisma.giftVoucher.findUnique({
+      where: { id: voucherId },
+      select: { giverUserId: true },
+    });
+    if (!voucher) throw new GiftError(404, 'voucherNotFound');
+    return this.voucherPdf(voucher.giverUserId, voucherId);
   }
 }
 

@@ -1,5 +1,6 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
+  CopyState,
   GIFT_CODE_ALPHABET,
   GIFT_CODE_LENGTH,
   GIFT_MESSAGE_MAX,
@@ -12,6 +13,10 @@ import {
   normalizeGiftCode,
   parseVoucherText,
   planAppDesignTransfer,
+  canGiveCopies,
+  freeCopies,
+  parseCopies,
+  planVoucherCopies,
 } from '../../src/gift';
 
 describe('gift codes', () => {
@@ -195,5 +200,106 @@ describe('parseVoucherText', () => {
     const parsed = parseVoucherText({ recipientName: 'Anna', fromName: 'Mark', message: '  ', locale: 'xx' });
     expect(parsed.message).toBeNull();
     expect(parsed.locale).toBe('en');
+  });
+});
+
+describe('copy gifts (one line of two or more copies, given per copy)', () => {
+  const state = (over: Partial<CopyState> = {}): CopyState => ({
+    amount: 2,
+    held: 0,
+    onOpenVouchers: 0,
+    wholeOpen: false,
+    givenWhole: false,
+    ...over,
+  });
+  const printed = { type: 'physical', amount: 2 };
+
+  it('gives printed lines of two or more per copy, never digital ones or a single set', () => {
+    expect(canGiveCopies(printed)).toBe(true);
+    expect(canGiveCopies({ type: 'physical', amount: 1 })).toBe(false);
+    expect(canGiveCopies({ type: 'digital', amount: 2 })).toBe(false);
+  });
+
+  it('counts the free copies: neither held nor on an open voucher', () => {
+    expect(freeCopies(state())).toBe(2);
+    expect(freeCopies(state({ held: 1 }))).toBe(1);
+    expect(freeCopies(state({ held: 1, onOpenVouchers: 1 }))).toBe(0);
+    expect(freeCopies(state({ wholeOpen: true }))).toBe(0);
+    expect(freeCopies(state({ givenWhole: true }))).toBe(0);
+    expect(freeCopies(state({ held: 3 }))).toBe(0);
+  });
+
+  it('keeps the whole-line voucher (no copies asked) as it was', () => {
+    expect(planVoucherCopies(printed, state(), null)).toEqual({ ok: true, copies: null });
+    expect(planVoucherCopies({ type: 'digital', amount: 1 }, state({ amount: 1 }), null)).toEqual({
+      ok: true,
+      copies: null,
+    });
+  });
+
+  it('makes all copies of an untouched line a whole-line voucher', () => {
+    expect(planVoucherCopies(printed, state(), 2)).toEqual({ ok: true, copies: null });
+    expect(planVoucherCopies({ type: 'physical', amount: 1 }, state({ amount: 1 }), 1)).toEqual({
+      ok: true,
+      copies: null,
+    });
+  });
+
+  it('makes a copy voucher for some of the copies', () => {
+    expect(planVoucherCopies(printed, state(), 1)).toEqual({ ok: true, copies: 1 });
+    expect(planVoucherCopies(printed, state({ held: 1 }), 1)).toEqual({ ok: true, copies: 1 });
+  });
+
+  it('gives the last copy as a copy, once another copy is given', () => {
+    // two people, one copy each (Patrick Poelwijk, 100009800): the second voucher stays a copy voucher
+    expect(planVoucherCopies(printed, state({ onOpenVouchers: 1 }), 1)).toEqual({ ok: true, copies: 1 });
+  });
+
+  it('refuses more copies than are free', () => {
+    expect(planVoucherCopies(printed, state({ held: 1, onOpenVouchers: 1 }), 1)).toEqual({
+      ok: false,
+      reason: 'noCopiesLeft',
+    });
+    expect(planVoucherCopies(printed, state({ held: 1 }), 2)).toEqual({ ok: false, reason: 'noCopiesLeft' });
+  });
+
+  it('refuses the whole line once copies are given or on a voucher', () => {
+    expect(planVoucherCopies(printed, state({ held: 1 }), null)).toEqual({ ok: false, reason: 'copiesGiven' });
+    expect(planVoucherCopies(printed, state({ onOpenVouchers: 1 }), null)).toEqual({
+      ok: false,
+      reason: 'copiesGiven',
+    });
+    expect(planVoucherCopies(printed, state({ wholeOpen: true }), null)).toEqual({
+      ok: false,
+      reason: 'alreadyOnVoucher',
+    });
+  });
+
+  it('refuses copies of a line that cannot be given per copy', () => {
+    expect(planVoucherCopies({ type: 'digital', amount: 2 }, state(), 1)).toEqual({
+      ok: false,
+      reason: 'copiesNotPossible',
+    });
+    expect(planVoucherCopies(printed, state(), 0)).toEqual({ ok: false, reason: 'copiesNotPossible' });
+    expect(planVoucherCopies(printed, state({ wholeOpen: true }), 1)).toEqual({ ok: false, reason: 'noCopiesLeft' });
+  });
+
+  it('reads `copies` from a request body', () => {
+    expect(parseCopies(undefined)).toBeNull();
+    expect(parseCopies(null)).toBeNull();
+    expect(parseCopies('')).toBeNull();
+    expect(parseCopies('2')).toBe(2);
+    expect(() => parseCopies(0)).toThrow('copiesNotPossible');
+    expect(() => parseCopies(1.5)).toThrow('copiesNotPossible');
+    expect(() => parseCopies('two')).toThrow('copiesNotPossible');
+  });
+
+  it('prints "2 × " before a set line of two or more copies only', async () => {
+    // test/setup.ts mocks src/mail as a whole; this pure helper is read from the real module
+    const { copiesPrefix } = await vi.importActual<typeof import('../../src/mail')>('../../src/mail');
+    expect(copiesPrefix(null)).toBe('');
+    expect(copiesPrefix(undefined)).toBe('');
+    expect(copiesPrefix(1)).toBe('');
+    expect(copiesPrefix(2)).toBe('2 × ');
   });
 });

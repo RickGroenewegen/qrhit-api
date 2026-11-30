@@ -11,7 +11,7 @@ import {
   MessageContext,
 } from '../game-plugins';
 import CacheInstance from '../cache';
-import { ownsLine } from '../lineOwner';
+import { lineRole, mayUseGameRow, roleOf } from '../lineOwner';
 import { QRGAMES_UPGRADE_PRICE, calculateGamesUpgradePrice } from '../game';
 import Mollie from '../mollie';
 import Fx from '../services/fx';
@@ -532,15 +532,15 @@ const gameRoutes = async (fastify: FastifyInstance, getAuthHandler?: any) => {
           // A bingo room is hosted from a bingo file of a set this user holds
           // (src/lineOwner.ts); before, any account could host any file
           if (roomType === 'bingo' && hostFilename) {
+            // A copy holder hosts their own files only (mayUseGameRow)
             const bingoFile = await prisma.bingoFile.findFirst({
               where: { filename: String(hostFilename) },
-              select: {
-                paymentHasPlaylist: {
-                  select: { ownerUserId: true, payment: { select: { userId: true } } },
-                },
-              },
+              select: { userId: true, paymentHasPlaylistId: true },
             });
-            if (!bingoFile || !ownsLine(bingoFile.paymentHasPlaylist, user.id)) {
+            if (
+              !bingoFile ||
+              !mayUseGameRow(bingoFile, await lineRole(bingoFile.paymentHasPlaylistId, user.id), user.id)
+            ) {
               return reply.status(403).send({
                 success: false,
                 error: 'Not authorized',
@@ -809,7 +809,8 @@ const gameRoutes = async (fastify: FastifyInstance, getAuthHandler?: any) => {
             return reply.status(404).send({ success: false, error: 'Playlist not found' });
           }
 
-          if (!ownsLine(php, user.id)) {
+          // The owner or a copy holder (src/lineOwner.ts)
+          if (!(await lineRole(php.id, user.id))) {
             return reply.status(403).send({ success: false, error: 'Not authorized' });
           }
 
@@ -886,11 +887,14 @@ const gameRoutes = async (fastify: FastifyInstance, getAuthHandler?: any) => {
 
           // Validate all playlist IDs belong to user
           const phpIds = paymentHasPlaylistIds.map((id: any) => parseInt(id));
+          // The owner or a copy holder may turn QRGames on (src/lineOwner.ts):
+          // it is then on for everyone holding the line, billed to the purchaser
           const playlists = await prisma.paymentHasPlaylist.findMany({
             where: { id: { in: phpIds } },
             include: {
               payment: true,
               playlist: true,
+              copyHolders: { where: { userId: user.id }, select: { userId: true } },
             },
           });
 
@@ -903,7 +907,7 @@ const gameRoutes = async (fastify: FastifyInstance, getAuthHandler?: any) => {
           }
 
           for (const php of playlists) {
-            if (!ownsLine(php, user.id)) {
+            if (!roleOf(php, user.id, php.copyHolders.map((holder) => holder.userId))) {
               return reply.status(403).send({
                 success: false,
                 error: 'Unauthorized access to one or more playlists',
@@ -989,11 +993,14 @@ const gameRoutes = async (fastify: FastifyInstance, getAuthHandler?: any) => {
 
           // Validate all playlist IDs belong to user
           const phpIds = paymentHasPlaylistIds.map((id: any) => parseInt(id));
+          // The owner or a copy holder may turn QRGames on (src/lineOwner.ts):
+          // it is then on for everyone holding the line, billed to the purchaser
           const playlists = await prisma.paymentHasPlaylist.findMany({
             where: { id: { in: phpIds } },
             include: {
               payment: true,
               playlist: true,
+              copyHolders: { where: { userId: user.id }, select: { userId: true } },
             },
           });
 
@@ -1007,7 +1014,7 @@ const gameRoutes = async (fastify: FastifyInstance, getAuthHandler?: any) => {
 
           const playlistNames: string[] = [];
           for (const php of playlists) {
-            if (!ownsLine(php, user.id)) {
+            if (!roleOf(php, user.id, php.copyHolders.map((holder) => holder.userId))) {
               return reply.status(403).send({
                 success: false,
                 error: 'Unauthorized',

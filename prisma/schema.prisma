@@ -348,6 +348,10 @@ model User {
   OwnedLines                PaymentHasPlaylist[] @relation("LineOwner")
   GiftVouchersGiven         GiftVoucher[]        @relation("GiftGiver")
   GiftVouchersReceived      GiftVoucher[]        @relation("GiftRecipient")
+  HeldCopies                LineCopyHolder[]     @relation("CopyHolder")
+  // QRGames a copy holder made on a line they share (null on the row: the line's owner's)
+  OwnQuizzes                Quiz[]               @relation("QuizMaker")
+  OwnBingoFiles             BingoFile[]          @relation("BingoFileMaker")
 
   @@index([hash])
   @@map("users")
@@ -959,6 +963,9 @@ model PaymentHasPlaylist {
   ownerUserId              Int?
   owner                    User?                    @relation("LineOwner", fields: [ownerUserId], references: [id], onDelete: Restrict)
   giftVoucherLines         GiftVoucherLine[]
+  // People who were given some of this line's copies (amount >= 2) next to
+  // its owner: src/gift.ts, src/lineOwner.ts
+  copyHolders              LineCopyHolder[]
 
   @@unique([paymentId, playlistId, type, subType])
   @@index([paymentId])
@@ -1097,9 +1104,14 @@ model BingoFile {
   rounds               Int
   trackCount           Int
   selectedTrackIds     Json? // Array of trackIds used in this bingo game
+  // Null: the line's owner's (and it moves along with a whole-line gift).
+  // A copy holder's own files carry their id (src/lineOwner.ts gameRowsWhere).
+  userId               Int?
+  user                 User?              @relation("BingoFileMaker", fields: [userId], references: [id], onDelete: Cascade)
   createdAt            DateTime           @default(now())
 
   @@index([paymentHasPlaylistId])
+  @@index([userId])
   @@map("bingo_files")
 }
 
@@ -1112,11 +1124,16 @@ model Quiz {
   listeningSeconds     Int                @default(8)
   locale               String             @default("en")
   useAi                Boolean            @default(false)
+  // Null: the line's owner's (and it moves along with a whole-line gift).
+  // A copy holder's own quizzes carry their id (src/lineOwner.ts gameRowsWhere).
+  userId               Int?
+  user                 User?              @relation("QuizMaker", fields: [userId], references: [id], onDelete: Cascade)
   createdAt            DateTime           @default(now())
   updatedAt            DateTime           @updatedAt
   questions            QuizQuestion[]
 
   @@index([paymentHasPlaylistId])
+  @@index([userId])
   @@map("quizzes")
 }
 
@@ -2163,6 +2180,7 @@ model GiftVoucher {
   giver           User              @relation("GiftGiver", fields: [giverUserId], references: [id], onDelete: Cascade)
   recipient       User?             @relation("GiftRecipient", fields: [recipientUserId], references: [id], onDelete: SetNull)
   lines           GiftVoucherLine[]
+  copyHolders     LineCopyHolder[]
 
   @@index([giverUserId])
   @@index([recipientUserId])
@@ -2170,9 +2188,14 @@ model GiftVoucher {
   @@map("gift_vouchers")
 }
 
-// A set on a voucher. `openLineId` is the line id while the voucher is open
-// and null afterwards: unique, so a set sits on one open voucher at most
-// (MySQL has no partial index, but a unique index takes any number of nulls).
+// A set on a voucher. `openLineId` is the line id while a whole-line voucher
+// is open and null afterwards: unique, so a set sits on one open whole-line
+// voucher at most (MySQL has no partial index, but a unique index takes any
+// number of nulls). `copies` is set on a copy voucher (some of the copies,
+// payment_has_playlist.amount, of a line with amount >= 2, src/gift.ts): it
+// never fills `openLineId`, because one line can be on several open copy
+// vouchers; createVoucher counts the free copies under a row lock on the line
+// instead.
 // `appDesignCarried` records what the redeem did with the line's app design
 // (none, moved, copied, draft; see planAppDesignTransfer).
 model GiftVoucherLine {
@@ -2180,6 +2203,7 @@ model GiftVoucherLine {
   giftVoucherId        Int
   paymentHasPlaylistId Int
   openLineId           Int?               @unique
+  copies               Int?
   appDesignCarried     String?            @db.VarChar(8)
   voucher              GiftVoucher        @relation(fields: [giftVoucherId], references: [id], onDelete: Cascade)
   paymentHasPlaylist   PaymentHasPlaylist @relation(fields: [paymentHasPlaylistId], references: [id], onDelete: Cascade)
@@ -2187,6 +2211,31 @@ model GiftVoucherLine {
   @@unique([giftVoucherId, paymentHasPlaylistId])
   @@index([paymentHasPlaylistId])
   @@map("gift_voucher_lines")
+}
+
+// Someone who was given some of the copies of an order line (amount >= 2) by
+// a copy voucher (src/gift.ts). The line keeps its owner (the buyer, or
+// ownerUserId); a holder gets the set in My account, its PDF and QRGames
+// with their own quizzes and bingo files, and nothing the owner decides
+// (app design, card design, corrections, upgrades, mails). Every check goes
+// through src/lineOwner.ts, and only where a call site lets holders in. One
+// row per redeemed copy voucher. Restrict on the user for the same reason as
+// payment_has_playlist.ownerUserId.
+model LineCopyHolder {
+  id                   Int                @id @default(autoincrement())
+  paymentHasPlaylistId Int
+  userId               Int
+  copies               Int
+  giftVoucherId        Int
+  createdAt            DateTime           @default(now())
+  paymentHasPlaylist   PaymentHasPlaylist @relation(fields: [paymentHasPlaylistId], references: [id], onDelete: Cascade)
+  user                 User               @relation("CopyHolder", fields: [userId], references: [id], onDelete: Restrict)
+  voucher              GiftVoucher        @relation(fields: [giftVoucherId], references: [id], onDelete: Cascade)
+
+  @@unique([giftVoucherId, paymentHasPlaylistId])
+  @@index([paymentHasPlaylistId, userId])
+  @@index([userId])
+  @@map("line_copy_holders")
 }
 
 // The one-off App Designer upgrade on an account (APP_DESIGN_PRICE,

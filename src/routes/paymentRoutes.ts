@@ -126,10 +126,11 @@ export default async function paymentRoutes(fastify: FastifyInstance) {
       // set of the order was given away (src/gift.ts): the Mollie id is in
       // the recipient's links.
       const paymentId = String(request.params.paymentId);
+      // Copies given (copy vouchers) carry the Mollie id in their holders' links too
       const given = await prisma.paymentHasPlaylist.count({
         where: {
           payment: { paymentId },
-          ownerUserId: { not: null },
+          OR: [{ ownerUserId: { not: null } }, { copyHolders: { some: {} } }],
         },
       });
       if (given > 0) {
