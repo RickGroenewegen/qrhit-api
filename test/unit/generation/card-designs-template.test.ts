@@ -184,6 +184,23 @@ describe('card templates with alternating designs', () => {
 });
 
 /**
+ * The single-sided digital download draws the front picture in a square box.
+ * The front's 2px dashed bottom border leaves a padding box 2px lower than
+ * wide; "cover" then crops the picture and Chrome puts a new crop in the PDF
+ * for every card, which made 600 cards on the default background pass the PDF
+ * Lambda's 300 s (order 100010263, 2026-11-27).
+ */
+describe('single-sided digital front picture', () => {
+  for (const template of ['digital', 'digital_us']) {
+    it(`pdf_${template}.ejs draws it 2px taller than the front's padding box`, async () => {
+      const html = (await render(template, deckDesigns(php))).replace(/\s+/g, ' ');
+      expect(html).toMatch(/\.front \{[^}]*border-bottom: 2px dashed/);
+      expect(html).toMatch(/\.background-image \{[^}]*height: calc\(100% \+ 2px\);/);
+    });
+  }
+});
+
+/**
  * A design's 0 is a choice the designers offer: a gradient pointing up (0°),
  * colours meeting at the edge (position 0), a transparent picture. The
  * templates used `x || 180`, so a 0 printed as the default while the preview

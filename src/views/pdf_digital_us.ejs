@@ -62,7 +62,15 @@
         top: 0;
         left: 0;
         width: 100%;
-        height: 100%;
+        /* The front's 2px dashed bottom border leaves a padding box 2px lower
+           than wide. In that box "cover" crops the square background, and
+           Chrome then puts a fresh crop of it in the PDF for every card. With
+           the 2048 px background_brand.png 600 cards took 410 s in a local
+           Chrome and passed the PDF Lambda's 300 s three times (order
+           100010263, 1248 cards, 2026-11-27). A square box draws the picture
+           whole (600 cards: 6 s); overflow: hidden on .front clips its last
+           2px under the border. */
+        height: calc(100% + 2px);
         object-fit: cover;
         z-index: 0;
         opacity: <%= (php.frontOpacity !== undefined ? php.frontOpacity : 100) / 100 %>;
