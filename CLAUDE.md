@@ -858,6 +858,25 @@ works, it is just slow. **Never put `pm2 restart qrsong` above the pull or the
 build in a deploy script**: `start` would find the old build current and
 relaunch the old code.
 
+**One build at a time.** Two builds share `./.build-temp`, and the second
+one's `rm -rf` deletes the first one's half-written output, which the first
+then stamps and swaps in. On 2026-12-01 the deploy the server runs at boot and
+pm2's `start` built at once, and the API crashed on start with "Cannot find
+module './enums/ServiceType'". `build.sh` now takes `flock` on `./.build.lock`
+and waits for a running build (up to 30 minutes); `start.sh` calls it with
+`--if-stale`, so after waiting it starts on the build that just finished
+instead of compiling the same commit again. macOS has no `flock`: local builds
+run unlocked. A build as root leaves root-owned files in `build/`, and a later
+build as ec2-user then fails on `rm -rf` with "Permission denied"
+(`sudo chown -R ec2-user:ec2-user ~/sites/qrsong/build ~/sites/qrsong/.build-old`).
+
+**A reboot does not deploy.** The server's boot hook runs `deploy` as root
+without HOME: the pull failed ("dubious ownership"), the pm2 restarts went to
+root's own empty daemon, and the two builds competed with the apps pm2 was
+starting. Rick decided on 2026-12-01 that a reboot only starts the apps, so
+`deploy` exits straight away when it runs as root (also under `sudo`).
+Deploys are done by hand as ec2-user.
+
 **The primary forks before it loads the application.** Loading the module
 graph takes a second or more per process. `src/app.ts` is a deliberately tiny
 entry point: it calls `startClusterWorkers()` (`src/clusterPrimary.ts`) and

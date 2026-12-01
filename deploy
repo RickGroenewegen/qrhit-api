@@ -8,6 +8,18 @@ low() {
   if command -v ionice >/dev/null; then nice -n 19 ionice -c2 -n7 "$@"; else nice -n 19 "$@"; fi
 }
 
+# The server's boot hook runs this script as root, without HOME. As root the
+# pull fails ("dubious ownership"), pm2 is root's own empty daemon, and the
+# builds leave root-owned files that make later builds as ec2-user fail, while
+# competing with the apps pm2 is starting at that moment. On 2026-12-01 that
+# boot run built the API at the same time as pm2's start and the API crashed
+# on start. A reboot only starts the apps (pm2, start.sh builds when the build
+# is stale); deploying is something done by hand, as ec2-user.
+if [ "$(id -u)" -eq 0 ]; then
+  echo "deploy: running as root (the boot hook, or sudo), not deploying. pm2 starts the apps by itself; deploy as ec2-user: ./deploy"
+  exit 0
+fi
+
 # Navigate to the Git repository directory
 # Replace '/path/to/your/repo' with the actual path to your Git repository
 cd /home/ec2-user/sites/qrsong

@@ -12,6 +12,7 @@ public/logo
 public/companydata
 .build-temp
 .build-old
+.build.lock
 public/blog_images
 credentials/
 merchant-center-key.json

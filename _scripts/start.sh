@@ -19,7 +19,9 @@ if bash ./_scripts/build-stamp.sh check ./build; then
   echo "Build is current ($(cat ./build/.build-commit | cut -c1-8)), starting without a rebuild"
 else
   echo "Build is missing or stale, building first"
-  npm run build || exit 1
+  # --if-stale: when a deploy is building right now, build.sh waits for it and
+  # then starts on that build instead of compiling the same commit again.
+  bash ./_scripts/build.sh --if-stale || exit 1
 fi
 
 exec node -r dotenv/config "build/src/${ENTRY}.js"
