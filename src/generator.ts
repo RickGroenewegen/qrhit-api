@@ -674,13 +674,6 @@ class Generator {
       }
     }
 
-    // Clear old PDFs before regeneration (centralized deletion point)
-    // This prevents race conditions by ensuring deletion happens right before generation
-    this.logger.log(
-      blue.bold(`Clearing old PDFs for payment: ${white.bold(paymentId)}`)
-    );
-    await mollie.clearPDFs(paymentId);
-
     // Generate invoice and send the main mail for cards
     if (productType == 'cards' && !skipMainMail && !onlyProductMail) {
       // Every order gets an invoice, digital or physical, personal or
@@ -745,6 +738,18 @@ class Generator {
         }
       }
     }
+
+    // Clear the old PDFs (the one deletion point), only now that every
+    // playlist was fetched and stored: a fetch that fails (a customer's own
+    // playlist deleted after ordering, a music service that is down) throws
+    // above and leaves the PDFs the customer already has. Clearing them first
+    // left Angela Heisterkamp (100010088, 2026-12-07) without the PDFs of all
+    // three lines once her playlist was gone from Spotify.
+    this.logger.log(
+      blue.bold(`Clearing old PDFs for payment: ${white.bold(paymentId)}`)
+    );
+    await mollie.clearPDFs(paymentId);
+
     // Update the payment with the QR code directory. From here on its tracks
     // are stored and their QR codes made, so a year saved on the Year check
     // page may finalize it (checkUnfinalizedPayments only looks at processed

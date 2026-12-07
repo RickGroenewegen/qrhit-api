@@ -169,8 +169,12 @@ describe('generate()', () => {
 
     await gen.generate('pay_1', '9.9.9.9', '', mollie);
 
-    // Old PDFs cleared before regeneration
+    // Old PDFs cleared before regeneration, but only once the playlist was
+    // fetched and stored
     expect(mollie.clearPDFs).toHaveBeenCalledWith('pay_1');
+    expect(h.data.storeTracks.mock.invocationCallOrder[0]).toBeLessThan(
+      mollie.clearPDFs.mock.invocationCallOrder[0]
+    );
 
     // Digital personal order: invoice generated and attached to the main mail
     expect(h.order.createInvoice).toHaveBeenCalledWith(payment);
@@ -256,6 +260,22 @@ describe('generate()', () => {
     await gen.generate('pay_1', '1.1.1.1', '', mollie);
 
     expect(h.prisma.playlist.updateMany).not.toHaveBeenCalled();
+  });
+
+  // Angela Heisterkamp, 100010088 (2026-12-07): she deleted her own Spotify
+  // playlist after ordering; each regenerate deleted the PDFs of all three
+  // lines and then stopped at playlistNotFound
+  it('keeps the PDFs the customer has when a playlist can no longer be fetched', async () => {
+    const { mollie, finalizeSpy } = arrange();
+    h.provider.getTracks.mockResolvedValue({ success: false, error: 'playlistNotFound' });
+
+    await expect(gen.generate('pay_1', '1.1.1.1', '', mollie)).rejects.toThrow(
+      'Failed to fetch tracks from spotify: playlistNotFound'
+    );
+
+    expect(mollie.clearPDFs).not.toHaveBeenCalled();
+    expect(h.prisma.payment.update).not.toHaveBeenCalled();
+    expect(finalizeSpy).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -1087,7 +1107,8 @@ describe('queueDigitalRedesign()', () => {
   it('adds a redesign job for the line when the queue is available', async () => {
     process.env['REDIS_URL'] = 'redis://localhost:6379';
 
-    await gen.queueDigitalRedesign('pay_1', 31);
+    // The job id, for the toolkit's rebuild-digital to follow
+    await expect(gen.queueDigitalRedesign('pay_1', 31)).resolves.toBe('job-78');
 
     expect(h.queue.addDigitalRedesignJob).toHaveBeenCalledWith('pay_1', 31);
     expect(h.queue.addGenerateJob).not.toHaveBeenCalled();
@@ -1099,7 +1120,8 @@ describe('queueDigitalRedesign()', () => {
       .spyOn(gen, 'regenerateDigitalLine')
       .mockRejectedValue(new Error('lambda down'));
 
-    await expect(gen.queueDigitalRedesign('pay_1', 31)).resolves.toBeUndefined();
+    // No job to follow
+    await expect(gen.queueDigitalRedesign('pay_1', 31)).resolves.toBeNull();
 
     expect(rebuild).toHaveBeenCalledWith('pay_1', 31);
     expect(h.queue.addDigitalRedesignJob).not.toHaveBeenCalled();
