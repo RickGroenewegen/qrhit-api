@@ -207,6 +207,11 @@ export async function orderLooseInlay(
     throw new LooseInlayError('an inlay order for this line is already being placed', 409);
   }
   try {
+    // Again under the lock: a call that passed the check above while another was ordering.
+    const placedMeanwhile = await cache.get(looseInlayKey(lineId));
+    if (placedMeanwhile && placedMeanwhile !== earlierOrder) {
+      throw new LooseInlayError(`the inlays of this line were just ordered at Print&Bind (${placedMeanwhile})`, 409);
+    }
     const placed = await print(request);
     if (!placed.success || !placed.orderId) {
       throw new LooseInlayError(`Print&Bind did not take the order: ${placed.error || 'no order id'}`, 502);
