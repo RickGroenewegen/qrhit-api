@@ -1991,11 +1991,14 @@ admin bearer token. Its routes live in `src/routes/toolkitRoutes.ts`, all
   mail. It answers the job id (`GET /queue/job/:id`). Without `apply` it
   answers the line, its stored tracks and whether its PDF file is there.
   Refused (409) unless paid, digital, not a gift card, generated (`qrSubDir`)
-  and with stored tracks. Why: `generate()` deletes every PDF of the payment
-  before it fetches the playlists again, so an order whose customer deleted
-  their own Spotify playlist afterwards loses the PDFs of every line at each
-  regenerate and stops at `playlistNotFound` (Angela: all three lines on
-  "PDF not found"). Tests: test/unit/digital-line-rebuild.
+  and with stored tracks. Why: `generate()` fetches every playlist again, so
+  an order whose customer deleted their own Spotify playlist afterwards can no
+  longer be regenerated: it stops at `playlistNotFound`. Until 2026-12-07 it
+  had deleted every PDF of the payment first (Angela: all three lines on
+  "PDF not found"); since then `mollie.clearPDFs` runs only after every
+  playlist was fetched and stored, so a failed fetch leaves the PDFs the
+  customer has (test/unit/generation/generator.test.ts). Tests:
+  test/unit/digital-line-rebuild.
 - **Sets of a printed line after payment** (`src/orderLineSets.ts`,
   2026-11-10; the toolkit's `order sets`; first: Esther wanted a second set
   of "Rock the Dancefloor"). The checkout's + and − on the payment-address
