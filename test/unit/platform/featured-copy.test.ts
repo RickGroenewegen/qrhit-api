@@ -201,7 +201,7 @@ describe('cleanupExpired', () => {
       playlistId === 'refused' ? { success: false, error: 'denied' } : { success: true }
     );
 
-    expect(await copies.cleanupExpired()).toEqual({ deleted: 1, kept: 1, waiting: 1, errors: 1 });
+    expect(await copies.cleanupExpired()).toEqual({ deleted: 1, kept: 1, waiting: 1, gone: 0, errors: 1 });
 
     expect(h.spotifyDelete.mock.calls.map((c) => c[0]).sort()).toEqual(['expired', 'refused']);
     // The paid one is ours for good and leaves the set; the refused one waits
@@ -225,8 +225,24 @@ describe('cleanupExpired', () => {
     h.prismaMock.paymentHasPlaylist.findMany.mockResolvedValue([]);
     h.spotifyDelete.mockResolvedValue({ success: true });
 
-    expect(await copies.cleanupExpired()).toEqual({ deleted: 1, kept: 0, waiting: 0, errors: 0 });
+    expect(await copies.cleanupExpired()).toEqual({ deleted: 1, kept: 0, waiting: 0, gone: 0, errors: 0 });
     expect([...h.sortedSet.keys()]).toEqual([]);
+  });
+
+  it('takes a copy Spotify no longer knows (404) off the list instead of retrying it every minute', async () => {
+    h.sortedSet.set('gone', Date.now() - 1000);
+    h.sortedSet.set('down', Date.now() - 1000);
+    h.spotifyDelete.mockImplementation(async (playlistId: string) =>
+      playlistId === 'gone'
+        ? { success: false, error: 'Spotify resource not found', needsReAuth: false }
+        : { success: false, error: 'Spotify API error: 502' }
+    );
+
+    expect(await copies.cleanupExpired()).toEqual({ deleted: 0, kept: 0, waiting: 0, gone: 1, errors: 1 });
+    // Only the 502 is tried again next minute.
+    expect([...h.sortedSet.keys()]).toEqual(['down']);
+    expect(await copies.cleanupExpired()).toMatchObject({ gone: 0, errors: 1 });
+    expect(h.spotifyDelete.mock.calls.map((c) => c[0])).toEqual(['gone', 'down', 'down']);
   });
 });
 

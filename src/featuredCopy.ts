@@ -37,6 +37,9 @@ const ORDER_RECHECK_MS = 15 * 60 * 1000;
 
 const SPOTIFY_TRACK_ID = /track\/([A-Za-z0-9]{22})/;
 
+/** The error SpotifyApi.handleApiError gives a 404. */
+const SPOTIFY_NOT_FOUND = 'Spotify resource not found';
+
 export interface FeaturedCopy {
   playlistId: string;
   playlistUrl: string;
@@ -187,12 +190,14 @@ class FeaturedCopies {
    * Unfollows every copy whose time is up. A copy that went into an order
    * that is still going (pasted on the playlist step instead of the
    * visitor's own) is kept and leaves the set: generating that order reads
-   * it. A failed unfollow stays in the set for the next run.
+   * it. A failed unfollow stays in the set for the next run, except a 404:
+   * that copy is no longer in our account and leaves the set (`gone`).
    */
   public async cleanupExpired(): Promise<{
     deleted: number;
     kept: number;
     waiting: number;
+    gone: number;
     errors: number;
   }> {
     const now = Date.now();
@@ -202,6 +207,7 @@ class FeaturedCopies {
     let deleted = 0;
     let kept = 0;
     let waiting = 0;
+    let gone = 0;
     let errors = 0;
 
     for (const { member: spotifyId } of due) {
@@ -232,6 +238,20 @@ class FeaturedCopies {
           continue;
         }
         const result = await this.spotify.deletePlaylist(spotifyId);
+        if (!result?.success && result?.error === SPOTIFY_NOT_FOUND) {
+          // Spotify answers 404 for a playlist that is no longer in our
+          // account, e.g. an unfollow that went through but came back as a
+          // 502 and was retried. Retrying never helps: before 2026-12-07
+          // two such copies were tried and logged every minute for good.
+          await this.cache.removeFromSortedSet(FEATURED_COPIES_KEY, spotifyId);
+          gone += 1;
+          this.logger.log(
+            color.yellow.bold(
+              `[Featured copy] ${white.bold(spotifyId)} is no longer at Spotify: taken off the list`
+            )
+          );
+          continue;
+        }
         if (!result?.success) {
           errors += 1;
           this.logger.log(
@@ -254,11 +274,13 @@ class FeaturedCopies {
         color.blue.bold(
           `[Featured copy] cleanup: deleted=${white.bold(deleted.toString())} kept=${white.bold(
             kept.toString()
-          )} waiting=${white.bold(waiting.toString())} errors=${white.bold(errors.toString())}`
+          )} waiting=${white.bold(waiting.toString())} gone=${white.bold(gone.toString())} errors=${white.bold(
+            errors.toString()
+          )}`
         )
       );
     }
-    return { deleted, kept, waiting, errors };
+    return { deleted, kept, waiting, gone, errors };
   }
 
   private shortName(name: string): string {
