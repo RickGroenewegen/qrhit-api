@@ -1551,12 +1551,14 @@ class Generator {
 
   /**
    * Queue regenerateDigitalLine for a design the customer changed in their
-   * account. Without a queue it runs in the background here.
+   * account (or the toolkit's rebuild-digital, src/digitalLineRebuild.ts).
+   * Without a queue it runs in the background here. Returns the job id, null
+   * without a queue.
    */
   public async queueDigitalRedesign(
     paymentId: string,
     paymentHasPlaylistId: number
-  ): Promise<void> {
+  ): Promise<string | null> {
     const queue = this.getGeneratorQueue();
     if (!queue) {
       this.regenerateDigitalLine(paymentId, paymentHasPlaylistId).catch((error) => {
@@ -1568,9 +1570,9 @@ class Generator {
           )
         );
       });
-      return;
+      return null;
     }
-    await queue.addDigitalRedesignJob(paymentId, paymentHasPlaylistId);
+    return (await queue.addDigitalRedesignJob(paymentId, paymentHasPlaylistId)) || null;
   }
 
   /**

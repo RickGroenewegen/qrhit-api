@@ -1981,6 +1981,21 @@ admin bearer token. Its routes live in `src/routes/toolkitRoutes.ts`, all
     not at the printer only (`rebuildRefusal`). Answers per line `rebuilt`
     and the file, plus per set its file and whether it was `made` now.
     Tests: test/unit/printer-redo, order-line-design.
+- **A digital line's PDF again from what is stored** (`src/digitalLineRebuild.ts`,
+  2026-12-07; the toolkit's `order rebuild-digital`; first: Angela Heisterkamp,
+  100010088). `POST /admin/toolkit/order-line/:lineId/rebuild-digital`
+  (`apply`) queues the job "Change design" in My Account queues
+  (`Generator.queueDigitalRedesign` → `regenerateDigitalLine`): QR codes and
+  the PDF from the stored tracks and the line's design, only this line, the
+  old file replaced only once the new one is written, then the usual digital
+  mail. It answers the job id (`GET /queue/job/:id`). Without `apply` it
+  answers the line, its stored tracks and whether its PDF file is there.
+  Refused (409) unless paid, digital, not a gift card, generated (`qrSubDir`)
+  and with stored tracks. Why: `generate()` deletes every PDF of the payment
+  before it fetches the playlists again, so an order whose customer deleted
+  their own Spotify playlist afterwards loses the PDFs of every line at each
+  regenerate and stops at `playlistNotFound` (Angela: all three lines on
+  "PDF not found"). Tests: test/unit/digital-line-rebuild.
 - **Sets of a printed line after payment** (`src/orderLineSets.ts`,
   2026-11-10; the toolkit's `order sets`; first: Esther wanted a second set
   of "Rock the Dancefloor"). The checkout's + and − on the payment-address
