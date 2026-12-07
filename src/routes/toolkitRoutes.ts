@@ -23,6 +23,8 @@ import { copyLineDesign, LineDesignError } from '../orderLineDesign';
 import { PrinterRedoError, printerRow, rebuildRefusal, resetPrinterState, rowState } from '../printerRedo';
 import { changeLineSets, LineSetsError } from '../orderLineSets';
 import { DigitalRebuildError, rebuildDigitalLine } from '../digitalLineRebuild';
+import { LooseInlayError, orderLooseInlay } from '../looseInlay';
+import PrintEnBind from '../printers/printenbind';
 
 /**
  * Routes for Rick's qrsong toolkit (~/Sites/skills/skill-qrsong), a CLI the agent
@@ -45,6 +47,9 @@ import { DigitalRebuildError, rebuildDigitalLine } from '../digitalLineRebuild';
  * - POST /admin/toolkit/order-line/:lineId/rebuild-digital  a digital line's PDF made again from the stored tracks
  *                                                  and mailed, as "Change design" does (src/digitalLineRebuild.ts);
  *                                                  `apply: true` queues it (answers the job id), without it the check
+ * - POST /admin/toolkit/order-line/:lineId/inlay-order  the gift box inlay cards of a digital line printed at
+ *                                                  Print&Bind on their own (src/looseInlay.ts; Rick, 2026-12-07, for
+ *                                                  Jasmin Kisch); without `apply` the check (v2: Print&Bind's price)
  * - POST /admin/toolkit/order/:paymentId/printer-reset  after cancelling at Print&Bind: the row says "not at the
  *                                                  printer" again (src/printerRedo.ts); on hold only, names the cancelled order
  * - POST /admin/toolkit/order/:paymentId/rebuild-printer-pdfs  rebuild stale printer PDFs from the stored tracks, no mail
@@ -154,6 +159,21 @@ export default async function toolkitRoutes(fastify: FastifyInstance, getAuthHan
       return { success: true, ...result };
     } catch (error: any) {
       if (error instanceof LineSwapError) return reply.status(error.status).send({ success: false, error: error.message });
+      return fail(reply, error);
+    }
+  });
+
+  fastify.post('/admin/toolkit/order-line/:lineId/inlay-order', adminOnly, async (request: any, reply: any) => {
+    try {
+      const printer = PrintEnBind.getInstance();
+      const result = await orderLooseInlay(
+        Number(request.params.lineId),
+        { apply: request.body?.apply === true, again: request.body?.again === true },
+        (req) => printer.orderLooseInlay(req)
+      );
+      return { success: true, ...result };
+    } catch (error: any) {
+      if (error instanceof LooseInlayError) return reply.status(error.status).send({ success: false, error: error.message });
       return fail(reply, error);
     }
   });

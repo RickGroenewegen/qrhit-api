@@ -220,6 +220,13 @@ class PrintEnBind {
     return (await this.active()).createBoxUpgradeOrder(...args);
   }
 
+  /** The inlay cards of one line on their own, with whichever API is active (src/looseInlay.ts). */
+  public async orderLooseInlay(
+    ...args: Parameters<PrintEnBindV2['orderLooseInlay']>
+  ) {
+    return (await this.active()).orderLooseInlay(...args);
+  }
+
   public async updateProductionMethod(
     ...args: Parameters<PrintEnBindV2['updateProductionMethod']>
   ) {
