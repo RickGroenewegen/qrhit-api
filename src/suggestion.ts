@@ -278,9 +278,11 @@ class Suggestion {
     userHash: string,
     playlistId: string,
     type: string,
-    subType: string
+    subType: string,
+    lineId?: number
   ): Promise<boolean> {
     const line = await findLineByHash(paymentId, userHash, playlistId, {
+      lineId,
       type,
       subType,
     });

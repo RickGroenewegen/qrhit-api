@@ -324,6 +324,98 @@ describe('public designer and upgrade routes', () => {
       });
       expect(res.statusCode).toBe(403);
     });
+
+    // 100010789 (2026-12-07): one playlist ordered as cards and as sheets. The
+    // GET took any of the two lines; lineId (or type + subType) picks one.
+    describe('two lines on one playlist', () => {
+      const TWO_PAYMENT = 'tr_designer_two';
+      const TWO_PLAYLIST = 'designer-playlist-two';
+      let cardsId: number;
+      let sheetsId: number;
+      const url = `/usersuggestions/${TWO_PAYMENT}/${HASH}/${TWO_PLAYLIST}/design`;
+
+      beforeAll(async () => {
+        const orderType = await prisma().orderType.findFirstOrThrow({ where: { name: 'physical' } });
+        const tracks = await prisma().track.findMany({ where: { trackId: { startsWith: 'designer-track-' } } });
+        const { payment, playlist, php } = await seedOrder({
+          paymentId: TWO_PAYMENT,
+          playlistId: TWO_PLAYLIST,
+          type: 'physical',
+          orderTypeId: orderType.id,
+          trackIds: tracks.map((t) => t.id),
+        });
+        cardsId = php.id;
+        await prisma().paymentHasPlaylist.update({ where: { id: cardsId }, data: { background: 'cards.png' } });
+        const sheets = await prisma().paymentHasPlaylist.create({
+          data: {
+            paymentId: payment.id,
+            playlistId: playlist.id,
+            amount: 1,
+            numberOfTracks: tracks.length,
+            orderTypeId: orderType.id,
+            type: 'physical',
+            subType: 'sheets',
+            price: 23,
+            priceWithoutVAT: 19,
+            priceVAT: 4,
+            background: '',
+          },
+        });
+        sheetsId = sheets.id;
+      });
+
+      it('reads the line with the lowest id when nothing narrows it, and says which', async () => {
+        const res = await app.inject({ method: 'GET', url });
+        expect(res.statusCode).toBe(200);
+        expect(res.json().data).toMatchObject({ lineId: cardsId, subType: 'none', background: 'cards.png' });
+      });
+
+      it('reads the line asked for by lineId or by type and subType', async () => {
+        const byId = await app.inject({ method: 'GET', url: `${url}?lineId=${sheetsId}` });
+        expect(byId.json().data).toMatchObject({ lineId: sheetsId, subType: 'sheets', background: '' });
+        const byKind = await app.inject({ method: 'GET', url: `${url}?type=physical&subType=sheets` });
+        expect(byKind.json().data.lineId).toBe(sheetsId);
+      });
+
+      it('never falls back to another line', async () => {
+        expect((await app.inject({ method: 'GET', url: `${url}?lineId=abc` })).statusCode).toBe(400);
+        // a line of another order
+        expect((await app.inject({ method: 'GET', url: `${url}?lineId=${physPhpId}` })).statusCode).toBe(404);
+        // the id and the kind disagree
+        expect((await app.inject({ method: 'GET', url: `${url}?lineId=${cardsId}&subType=sheets` })).statusCode).toBe(404);
+      });
+
+      it('saves exactly the line given by lineId', async () => {
+        const res = await app.inject({
+          method: 'POST',
+          url,
+          payload: { type: 'physical', subType: 'sheets', lineId: sheetsId, background: 'cards.png', qrColor: '#123456' },
+        });
+        expect(res.statusCode).toBe(200);
+        const [cards, sheets] = await Promise.all(
+          [cardsId, sheetsId].map((id) => prisma().paymentHasPlaylist.findUniqueOrThrow({ where: { id } }))
+        );
+        expect(sheets).toMatchObject({ background: 'cards.png', qrColor: '#123456' });
+        expect(cards.qrColor).not.toBe('#123456');
+      });
+
+      it('refuses a save whose lineId does not match its type and subType, or cannot be read', async () => {
+        const mismatch = await app.inject({
+          method: 'POST',
+          url,
+          payload: { type: 'physical', subType: 'sheets', lineId: cardsId, qrColor: '#654321' },
+        });
+        expect(mismatch.statusCode).toBe(403);
+        const unreadable = await app.inject({
+          method: 'POST',
+          url,
+          payload: { type: 'physical', subType: 'sheets', lineId: 'x', qrColor: '#654321' },
+        });
+        expect(unreadable.statusCode).toBe(400);
+        const lines = await prisma().paymentHasPlaylist.findMany({ where: { id: { in: [cardsId, sheetsId] } } });
+        expect(lines.map((l) => l.qrColor)).not.toContain('#654321');
+      });
+    });
   });
 
   describe('apply-design / regenerate / reload', () => {

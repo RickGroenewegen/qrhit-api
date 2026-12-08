@@ -5,6 +5,7 @@ import Push from '../push';
 import WebPush, { validateSubscription } from '../webPush';
 import Suggestion, { ORDER_IN_PRODUCTION } from '../suggestion';
 import Designer from '../designer';
+import { parseLineId } from '../lineOwner';
 import DesignScreen from '../designScreen';
 import Reviews from '../reviews';
 import AudioClient from '../audio';
@@ -666,16 +667,31 @@ export default async function publicRoutes(fastify: FastifyInstance) {
     }
   );
 
-  // Get card design for user suggestions
+  // Get card design for user suggestions. An order can hold the playlist more
+  // than once (cards and sheets): ?lineId= picks one line, ?type=&subType= one
+  // kind; without them the line with the lowest id.
   fastify.get(
     '/usersuggestions/:paymentId/:userHash/:playlistId/design',
     async (request: any, reply) => {
       const { paymentId, userHash, playlistId } = request.params;
+      const query = request.query ?? {};
+      let lineId: number | undefined;
+      try {
+        lineId = parseLineId(query.lineId);
+      } catch (error: any) {
+        reply.status(400).send({ success: false, error: error.message });
+        return;
+      }
 
       const result = await designer.getCardDesign(
         paymentId,
         userHash,
-        playlistId
+        playlistId,
+        {
+          lineId,
+          type: typeof query.type === 'string' ? query.type : undefined,
+          subType: typeof query.subType === 'string' ? query.subType : undefined,
+        }
       );
 
       if (!result.success) {
@@ -726,6 +742,15 @@ export default async function publicRoutes(fastify: FastifyInstance) {
         backOpacity,
         extraDesigns,
       } = request.body;
+      // Exactly this line when the caller knows it (the dashboard, the qrsong
+      // toolkit); type and subType alone take the lowest id of that kind
+      let lineId: number | undefined;
+      try {
+        lineId = parseLineId(request.body?.lineId);
+      } catch (error: any) {
+        reply.status(400).send({ success: false, error: error.message });
+        return;
+      }
 
       // The cards are at the printer: a design saved now would never be
       // printed (src/suggestion.ts, ORDER_IN_PRODUCTION)
@@ -735,7 +760,8 @@ export default async function publicRoutes(fastify: FastifyInstance) {
           userHash,
           playlistId,
           type,
-          subType
+          subType,
+          lineId
         )
       ) {
         reply
@@ -781,7 +807,8 @@ export default async function publicRoutes(fastify: FastifyInstance) {
           frontOpacity,
           backOpacity,
           extraDesigns,
-        }
+        },
+        lineId
       );
 
       if (!success) {

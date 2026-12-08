@@ -112,6 +112,7 @@ holder.prisma.playlist.findFirst = vi.fn();
 holder.prisma.paymentHasPlaylist.update = vi.fn();
 
 import Designer from '../../../src/designer';
+import { parseLineId } from '../../../src/lineOwner';
 
 const PUBLIC_DIR = process.env['PUBLIC_DIR'];
 const designer = Designer.getInstance();
@@ -312,6 +313,14 @@ function queryValues(n: number): unknown[] {
   return holder.prisma.$queryRaw.mock.calls[n].slice(1).filter((v: unknown) => typeof v === 'string');
 }
 
+/** The `AND php.…` filters (Prisma.Sql fragments) the n-th raw query was given, as SQL text and values. */
+function sqlFilters(n: number): { sql: string; values: unknown[] }[] {
+  return holder.prisma.$queryRaw.mock.calls[n]
+    .slice(1)
+    .filter((v: any) => v && typeof v.sql === 'string' && /^AND php\./.test(v.sql))
+    .map((v: any) => ({ sql: v.sql, values: v.values }));
+}
+
 /** A line as findLineByHash (lineOwner.ts) selects it. */
 function ownedRow(overrides: Record<string, unknown> = {}) {
   return {
@@ -345,7 +354,7 @@ describe('getCardDesign', () => {
     playlistId: 'pl1',
   };
   // The query also selects the line id, to look up the alternating designs;
-  // it is not part of the response.
+  // it goes out as `lineId`, so a caller can tell which line it got.
   const designRow = { paymentHasPlaylistId: 7, ...design };
 
   it('returns the design row enriched with the first track id', async () => {
@@ -357,7 +366,7 @@ describe('getCardDesign', () => {
 
     expect(result).toEqual({
       success: true,
-      data: { ...design, extraDesigns: [], firstTrackId: 'track-123' },
+      data: { ...design, lineId: 7, extraDesigns: [], firstTrackId: 'track-123' },
     });
     // The design is scoped by paymentId + the hash of whoever holds the line
     // now (lineOwner.ts) + playlistId; the first track by the line it found.
@@ -367,6 +376,39 @@ describe('getCardDesign', () => {
       'COALESCE(php.ownerUserId, p.userId)'
     );
     expect(holder.prisma.$queryRaw.mock.calls[1].slice(1)).toEqual([7]);
+  });
+
+  // 100010789 (2026-12-07): "Jarig" as cards (line 12050) and as sheets
+  // (12049). Without a pick the query took any line of the playlist.
+  it('takes the line with the lowest id when nothing narrows it', async () => {
+    holder.prisma.$queryRaw
+      .mockResolvedValueOnce([designRow])
+      .mockResolvedValueOnce([{ trackId: 'track-123' }]);
+
+    await designer.getCardDesign('pay1', 'hash1', 'pl1');
+
+    expect(holder.prisma.$queryRaw.mock.calls[0][0].join('?')).toMatch(/ORDER BY php\.id\s+LIMIT 1/);
+    expect(sqlFilters(0)).toEqual([]);
+  });
+
+  it('narrows to one line by lineId, type and subType', async () => {
+    holder.prisma.$queryRaw
+      .mockResolvedValueOnce([{ ...designRow, paymentHasPlaylistId: 12049, subType: 'sheets' }])
+      .mockResolvedValueOnce([{ trackId: 'track-123' }]);
+
+    const result = await designer.getCardDesign('pay1', 'hash1', 'pl1', {
+      lineId: 12049,
+      type: 'physical',
+      subType: 'sheets',
+    });
+
+    expect(sqlFilters(0)).toEqual([
+      { sql: 'AND php.id = ?', values: [12049] },
+      { sql: 'AND php.type = ?', values: ['physical'] },
+      { sql: 'AND php.subType = ?', values: ['sheets'] },
+    ]);
+    expect(result.data.lineId).toBe(12049);
+    expect(holder.prisma.$queryRaw.mock.calls[1].slice(1)).toEqual([12049]);
   });
 
   it('returns the alternating designs 2..N of the line in position order', async () => {
@@ -483,6 +525,21 @@ describe('updateCardDesign', () => {
     expect(holder.parseBoolean).toHaveBeenCalledWith(undefined);
   });
 
+  it('saves exactly the line it is given by id', async () => {
+    holder.prisma.$queryRaw.mockResolvedValueOnce([ownedRow({ id: 12049, subType: 'sheets' })]);
+    holder.prisma.paymentHasPlaylist.update.mockResolvedValueOnce({ id: 12049 });
+
+    const ok = await designer.updateCardDesign('pay1', 'hash1', 'pl1', 'physical', 'sheets', design, 12049);
+
+    expect(ok).toBe(true);
+    expect(sqlFilters(0)).toEqual([
+      { sql: 'AND php.id = ?', values: [12049] },
+      { sql: 'AND php.type = ?', values: ['physical'] },
+      { sql: 'AND php.subType = ?', values: ['sheets'] },
+    ]);
+    expect(holder.prisma.paymentHasPlaylist.update.mock.calls[0][0].where).toEqual({ id: 12049 });
+  });
+
   it('leaves the alternating designs alone when the body has none', async () => {
     holder.prisma.$queryRaw.mockResolvedValueOnce([ownedRow()]);
     holder.prisma.paymentHasPlaylist.update.mockResolvedValueOnce({ id: 12 });
@@ -556,5 +613,25 @@ describe('updateCardDesign', () => {
       design
     );
     expect(ok).toBe(false);
+  });
+});
+
+describe('parseLineId', () => {
+  it('reads a line id from a query string or a body', () => {
+    expect(parseLineId('12049')).toBe(12049);
+    expect(parseLineId(12049)).toBe(12049);
+  });
+
+  it('gives nothing when no line id is sent', () => {
+    expect(parseLineId(undefined)).toBeUndefined();
+    expect(parseLineId(null)).toBeUndefined();
+    expect(parseLineId('')).toBeUndefined();
+  });
+
+  // A line id that cannot be read must not fall back to the playlist's first line
+  it('refuses anything that is not a positive whole number', () => {
+    for (const bad of ['0', '-3', '12.5', 'abc', '12049 OR 1=1', 0, -1, 1.5, '1e3']) {
+      expect(() => parseLineId(bad)).toThrow(/invalid lineId/);
+    }
   });
 });

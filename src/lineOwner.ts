@@ -207,30 +207,58 @@ const OWNED_LINE_COLUMNS = Prisma.sql`
   u.id AS ownerId, u.hash AS ownerHash, u.email AS ownerEmail,
   u.displayName AS ownerName, u.locale AS ownerLocale`;
 
+/** Which of an order's lines on one playlist: by id, or by type and subType. */
+export interface LinePick {
+  lineId?: number;
+  type?: string;
+  subType?: string;
+}
+
+/**
+ * The `AND …` filters on `php` (payment_has_playlist) for a LinePick, by id,
+ * type and subType; each is empty when not given. An order can hold one
+ * playlist more than once: digital and physical, or cards and sheets
+ * (100010789, 2026-12-07: "Jarig" as cards and as sheets, each with ten
+ * alternating designs).
+ */
+export function linePickFilters(pick: LinePick): [Prisma.Sql, Prisma.Sql, Prisma.Sql] {
+  return [
+    pick.lineId !== undefined ? Prisma.sql`AND php.id = ${pick.lineId}` : Prisma.empty,
+    pick.type ? Prisma.sql`AND php.type = ${pick.type}` : Prisma.empty,
+    pick.subType ? Prisma.sql`AND php.subType = ${pick.subType}` : Prisma.empty,
+  ];
+}
+
+/**
+ * A line id from a query string or request body: a positive whole number,
+ * undefined when none is given. Anything else throws: a line id that cannot be
+ * read must not fall back to "the first line of the playlist".
+ */
+export function parseLineId(value: unknown): number | undefined {
+  if (value === undefined || value === null || value === '') return undefined;
+  const n = typeof value === 'number' ? value : /^\d+$/.test(String(value)) ? Number(value) : NaN;
+  if (!Number.isSafeInteger(n) || n <= 0) throw new Error(`invalid lineId "${value}"`);
+  return n;
+}
+
 /**
  * The paid line a mailed link points at: the order's Mollie id, the
  * playlist's streaming id and the hash of whoever holds the line now. A
  * giver's links stop working once the gift is redeemed, and the recipient's
- * work. `type` narrows it when an order holds the playlist twice (digital and
- * physical).
+ * work. `type` and `subType` narrow it when an order holds the playlist twice
+ * (digital and physical, cards and sheets); `lineId` picks exactly one line
+ * (the dashboard and the qrsong toolkit know it). Otherwise the lowest id.
  */
 export async function findLineByHash(
   paymentId: string,
   userHash: string,
   playlistId: string,
-  options: {
-    type?: string;
-    subType?: string;
+  options: LinePick & {
     db?: PrismaClient | Prisma.TransactionClient;
   } = {}
 ): Promise<OwnedLine | null> {
   const db = options.db ?? PrismaInstance.getInstance();
-  const typeFilter = options.type
-    ? Prisma.sql`AND php.type = ${options.type}`
-    : Prisma.empty;
-  const subTypeFilter = options.subType
-    ? Prisma.sql`AND php.subType = ${options.subType}`
-    : Prisma.empty;
+  const [byId, byType, bySubType] = linePickFilters(options);
   const rows: any[] = await db.$queryRaw`
     SELECT ${OWNED_LINE_COLUMNS}
     FROM payments pm
@@ -241,8 +269,9 @@ export async function findLineByHash(
       AND pl.playlistId = ${playlistId}
       AND u.hash = ${userHash}
       AND pm.status = 'paid'
-      ${typeFilter}
-      ${subTypeFilter}
+      ${byId}
+      ${byType}
+      ${bySubType}
     ORDER BY php.id
     LIMIT 1`;
   return rows.length ? toOwnedLine(rows[0]) : null;
