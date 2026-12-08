@@ -27,6 +27,7 @@ import { createHash } from 'crypto';
 import { paymentTaxRate } from './paymentTaxRate';
 import { boxCount, exVatAtRate, printedOrderFigures } from './paymentFigures';
 import { shippingCompany } from './shippingCompany';
+import type { LooseInlayPrintRequest, LooseInlayPrintResult } from '../looseInlay';
 import { PrinterWaiting } from './printerWaiting';
 import {
   CARD_PRINT_COST,
@@ -609,6 +610,9 @@ class PrintEnBindV2 {
     let shipping = 0;
     let price = 0;
     let payment = 0;
+    // Print&Bind's own amount ex VAT for the order (print + delivery), as it
+    // answered /orders or /orders/calculate.
+    let supplierAmount = 0;
     let totalProductPriceWithoutVAT = 0;
     const apiCalls: PbApiCall[] = [];
 
@@ -734,6 +738,7 @@ class PrintEnBindV2 {
           order.id !== null && order.id !== undefined ? String(order.id) : null;
 
         const amount = parseFloat(order.amount) || 0;
+        supplierAmount = amount;
         const articlesAmount = (
           Array.isArray(order.articles) ? order.articles : []
         ).reduce(
@@ -809,6 +814,7 @@ class PrintEnBindV2 {
         taxRate,
         price,
         payment,
+        supplierAmount,
       },
       apiCalls,
     };
@@ -984,6 +990,72 @@ class PrintEnBindV2 {
         )
       );
     }
+  }
+
+  /**
+   * The inlay cards of one order line on their own (src/looseInlay.ts): the
+   * line's insert PDF as one `werkblad` article, no packaging accessory, to
+   * the order's shipping address. `dryRun` only asks /orders/calculate. A
+   * placed order's price is booked as extraPrintCost; the payment's own
+   * printer fields (printApiOrderId, sentToPrinter) are not touched.
+   */
+  public async orderLooseInlay(
+    req: LooseInlayPrintRequest
+  ): Promise<LooseInlayPrintResult> {
+    const { payment } = req;
+    const fileUrl = `${process.env['API_URI']}/public/box-insert/${req.boxFilename}`;
+    const item = this.createBoxOrderInsertItem(fileUrl, req.pageCount, '');
+    const result = await this.processOrderRequest(
+      [item],
+      {
+        fullname: payment.fullname || undefined,
+        company: shippingCompany(payment),
+        email: payment.email,
+        address: payment.address || undefined,
+        housenumber: payment.housenumber || undefined,
+        zipcode: payment.zipcode || undefined,
+        city: payment.city || undefined,
+        countrycode: payment.countrycode,
+      },
+      {
+        logging: true,
+        reference: `${payment.paymentId}-inlay-${req.lineId}`,
+        dryRun: req.dryRun,
+      }
+    );
+    const supplierAmount =
+      typeof result.data?.supplierAmount === 'number'
+        ? result.data.supplierAmount
+        : null;
+    if (!result.success) {
+      return {
+        success: false,
+        orderId: null,
+        supplierAmount: null,
+        apiVersion: 'v2',
+        error: result.error || 'Print&Bind refused the order',
+      };
+    }
+    if (req.dryRun) {
+      return { success: true, orderId: null, supplierAmount, apiVersion: 'v2' };
+    }
+    const orderId = result.data?.orderId ? String(result.data.orderId) : null;
+    if (!orderId) {
+      return {
+        success: false,
+        orderId: null,
+        supplierAmount,
+        apiVersion: 'v2',
+        error: 'Print&Bind returned no order id',
+      };
+    }
+    this.logger.log(
+      color.green.bold('Placed loose inlay Print&Bind order ') +
+        color.white.bold(orderId) +
+        color.green.bold(` for line ${req.lineId} (${req.pageCount / 2} inlays)`)
+    );
+    await this.bookExtraPrintCost(payment, orderId);
+    return { success: true, orderId, supplierAmount, apiVersion: 'v2' };
   }
 
   public async calculateOrder(params: any): Promise<any> {

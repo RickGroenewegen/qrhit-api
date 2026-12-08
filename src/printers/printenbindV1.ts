@@ -22,6 +22,7 @@ import Shipping from '../shipping';
 import { QRGAMES_UPGRADE_PRICE } from '../game';
 import { paymentTaxRate } from './paymentTaxRate';
 import { shippingCompany } from './shippingCompany';
+import type { LooseInlayPrintRequest, LooseInlayPrintResult } from '../looseInlay';
 import { PrinterWaiting } from './printerWaiting';
 import {
   CARD_PRINT_COST,
@@ -1069,6 +1070,124 @@ class PrintEnBindV1 {
       file_url: fileUrl,
       comment,
     };
+  }
+
+  /**
+   * The inlay cards of one order line on their own (src/looseInlay.ts): the
+   * line's insert PDF as one `werkblad` article to the order's shipping
+   * address, then finished (skipped on development, as orderInlayCard).
+   * v1 has no calculate: every request opens a real order at Print&Bind, so a
+   * dry run asks Print&Bind nothing. A placed order's price is booked as
+   * extraPrintCost; the payment's own printer fields are not touched.
+   */
+  public async orderLooseInlay(
+    req: LooseInlayPrintRequest
+  ): Promise<LooseInlayPrintResult> {
+    if (req.dryRun) {
+      return {
+        success: true,
+        orderId: null,
+        supplierAmount: null,
+        apiVersion: 'v1',
+        note: 'Print&Bind API v1 is active: it has no price check, so Print&Bind was not asked',
+      };
+    }
+    const { payment } = req;
+    const fileUrl = `${process.env['API_URI']}/public/box-insert/${req.boxFilename}`;
+    const item = this.createBoxOrderInsertItem(fileUrl, req.pageCount, '');
+    // No cache: a cached result would answer an order id without ordering.
+    const result = await this.processOrderRequest(
+      [item],
+      {
+        fullname: payment.fullname || undefined,
+        company: shippingCompany(payment),
+        email: payment.email,
+        address: payment.address || undefined,
+        housenumber: payment.housenumber || undefined,
+        zipcode: payment.zipcode || undefined,
+        city: payment.city || undefined,
+        countrycode: payment.countrycode,
+      },
+      true,
+      false,
+      false,
+      ''
+    );
+    const orderId = result.success && result.data?.orderId ? String(result.data.orderId) : null;
+    if (!orderId) {
+      return {
+        success: false,
+        orderId: null,
+        supplierAmount: null,
+        apiVersion: 'v1',
+        error: 'Print&Bind did not take the inlay article',
+      };
+    }
+    if (process.env['ENVIRONMENT'] !== 'development') {
+      const finished = await this.finishOrder(orderId, result.apiCalls || []);
+      if (!finished.success) {
+        return {
+          success: false,
+          orderId: null,
+          supplierAmount: null,
+          apiVersion: 'v1',
+          error: `Print&Bind order ${orderId} could not be finished: it is still in the Print&Bind cart`,
+        };
+      }
+    } else {
+      this.logger.log(
+        color.yellow.bold(
+          `Skipping finish for loose inlay order ${color.white.bold(orderId)} (development environment)`
+        )
+      );
+    }
+    this.logger.log(
+      color.green.bold('Placed loose inlay Print&Bind order ') +
+        color.white.bold(orderId) +
+        color.green.bold(` for line ${req.lineId} (${req.pageCount / 2} inlays)`)
+    );
+    const supplierAmount = await this.bookExtraPrintCost(payment, orderId);
+    return { success: true, orderId, supplierAmount, apiVersion: 'v1' };
+  }
+
+  /**
+   * A printer order placed for a payment after its main order is a cost the
+   * main order's price does not carry: book its ex-VAT amount on the payment
+   * (extraPrintCost, and off the profit now), as v2 does. Returns the amount,
+   * null when Print&Bind did not answer it.
+   */
+  private async bookExtraPrintCost(
+    payment: { id: number; paymentId: string },
+    printApiOrderId: string
+  ): Promise<number | null> {
+    try {
+      const order = await this.getOrderStatus(printApiOrderId);
+      const cost = parseFloat(order?.amount) || 0;
+      if (cost <= 0) return null;
+      await this.prisma.payment.update({
+        where: { id: payment.id },
+        data: {
+          extraPrintCost: { increment: cost },
+          profit: { decrement: cost },
+        },
+      });
+      this.logger.log(
+        color.blue.bold('Booked print cost of a separate order on payment ') +
+          color.white.bold(payment.paymentId) +
+          color.blue.bold(': ') +
+          color.white.bold(cost.toFixed(2))
+      );
+      return cost;
+    } catch (error: any) {
+      this.logger.log(
+        color.red.bold(
+          `Failed to book the print cost of order ${color.white.bold(
+            printApiOrderId
+          )} on payment ${color.white.bold(payment.paymentId)}: ${error.message}`
+        )
+      );
+      return null;
+    }
   }
 
   public async createBoxUpgradeOrder(paymentHasPlaylistId: number, quantity: number = 1): Promise<any> {
