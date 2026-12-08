@@ -11,7 +11,7 @@ import {
   replaceExtraDesigns,
   sanitizeExtraDesigns,
 } from './cardDesigns';
-import { findLineByHash, lineOwnerSql } from './lineOwner';
+import { findLineByHash, LinePick, linePickFilters, lineOwnerSql } from './lineOwner';
 
 // What a logo may be stored as: the formats sharp writes for a raster upload
 const LOGO_FORMATS = ['png', 'jpeg', 'webp', 'gif'];
@@ -434,13 +434,20 @@ class Designer {
   /**
    * Get card design for a payment/playlist combination
    * Validates ownership through paymentId and userHash
+   *
+   * The card design of one order line, for the corrections page and the qrsong toolkit. `pick` narrows it when the
+   * order holds the playlist more than once (cards and sheets, digital and physical): by `lineId`, or by `type` and
+   * `subType` as the save does; without it the line with the lowest id. The response carries `lineId`, so a caller
+   * can tell which line it got (the toolkit's `order design-set` refuses another; 100010789, 2026-12-07).
    */
   public async getCardDesign(
     paymentId: string,
     userHash: string,
-    playlistId: string
+    playlistId: string,
+    pick: LinePick = {}
   ): Promise<any> {
     try {
+      const [byId, byType, bySubType] = linePickFilters(pick);
       // Get card design data from PaymentHasPlaylist (ALL design fields)
       const cardDesign = await this.prisma.$queryRaw<any[]>`
         SELECT
@@ -486,6 +493,10 @@ class Designer {
         WHERE p.paymentId = ${paymentId}
         AND u.hash = ${userHash}
         AND pl.playlistId = ${playlistId}
+        ${byId}
+        ${byType}
+        ${bySubType}
+        ORDER BY php.id
         LIMIT 1
       `;
 
@@ -512,6 +523,7 @@ class Designer {
           success: true,
           data: {
             ...design,
+            lineId: Number(paymentHasPlaylistId),
             extraDesigns,
             firstTrackId: firstTrack.length > 0 ? firstTrack[0].trackId : null,
           },
@@ -532,6 +544,8 @@ class Designer {
    * Validates ownership through paymentId and userHash
    * @param type - 'physical' or 'digital'
    * @param subType - 'none' for cards, 'sheets' for sheets
+   * @param lineId - exactly this line (payment_has_playlist.id) when the caller knows it; type and subType alone take
+   *   the lowest id of the playlist's lines of that kind
    */
   public async updateCardDesign(
     paymentId: string,
@@ -572,11 +586,13 @@ class Designer {
       // Designs 2..10 (see src/cardDesigns.ts). Absent leaves them as they
       // are; an empty array goes back to one design.
       extraDesigns?: unknown;
-    }
+    },
+    lineId?: number
   ): Promise<boolean> {
     try {
       // Verify ownership: the hash of whoever holds this line now
       const owned = await findLineByHash(paymentId, userHash, playlistId, {
+        lineId,
         type,
         subType,
       });
