@@ -35,15 +35,28 @@ export interface ParcelTracking {
   deliveredAt: Date | null;
 }
 
-/** Spaces and dashes out: PostNL ignores both, and the dash separates the key. */
-export function normalisePostalCode(postalCode: string): string {
+/**
+ * The postcodes to ask PostNL with, in order: as written (decoded, spaces out,
+ * upper case, dashes kept), then without dashes when it has any.
+ *
+ * PostNL ignores spaces, but not always the dash. On 2026-12-09 the five
+ * parcels shipped to a dashed postcode (PL and PT: 100010582, 100010610,
+ * 100009947, 100009508, 100009210) answered with the dash every time, and
+ * without it only now and then: three of five in one round, then none in ~25
+ * tries. The hourly poll missed them in those hours without a word. The dash
+ * in the key is no problem: the tracking link writes it, and PostNL's own page
+ * asks with it.
+ */
+export function postalCodeVariants(postalCode: string): string[] {
   let value = postalCode;
   try {
     value = decodeURIComponent(postalCode);
   } catch {
     // Not URL-encoded
   }
-  return value.replace(/[\s-]+/g, '').toUpperCase();
+  const asWritten = value.replace(/\s+/g, '').toUpperCase();
+  const withoutDashes = asWritten.replace(/-+/g, '');
+  return asWritten === withoutDashes ? [asWritten] : [asWritten, withoutDashes];
 }
 
 /**
@@ -103,37 +116,40 @@ class PostNLTracking {
   }
 
   /**
-   * Status of one parcel, or null when PostNL does not know this
-   * barcode/country/postcode combination. Throws when PostNL does not answer
-   * with its JSON (down, or a bot wall in front of it).
+   * Status of one parcel, or null when PostNL knows it under none of the
+   * postcode's variants (postalCodeVariants: as written, then without
+   * dashes). Throws when PostNL does not answer with its JSON (down, or a bot
+   * wall in front of it).
    */
   public async fetchStatus(
     barcode: string,
     country: string,
     postalCode: string
   ): Promise<ParcelTracking | null> {
-    const key = [
-      barcode.trim().toUpperCase(),
-      country.trim().toUpperCase(),
-      normalisePostalCode(postalCode),
-    ]
-      .map(encodeURIComponent)
-      .join('-');
+    const code = barcode.trim().toUpperCase();
+    const countryCode = country.trim().toUpperCase();
 
-    const { data } = await axios.get(`${ENDPOINT}/${key}`, {
-      params: { language: 'en' },
-      headers: { Accept: 'application/json' },
-      timeout: 15000,
-    });
+    for (const variant of postalCodeVariants(postalCode)) {
+      const key = [code, countryCode, variant]
+        .map(encodeURIComponent)
+        .join('-');
 
-    if (!data || typeof data !== 'object' || typeof data.colli !== 'object') {
-      throw new Error('PostNL track & trace answered without parcel data');
+      const { data } = await axios.get(`${ENDPOINT}/${key}`, {
+        params: { language: 'en' },
+        headers: { Accept: 'application/json' },
+        timeout: 15000,
+      });
+
+      if (!data || typeof data !== 'object' || typeof data.colli !== 'object') {
+        throw new Error('PostNL track & trace answered without parcel data');
+      }
+
+      const collo = data.colli[code] ?? Object.values(data.colli)[0];
+      if (collo) {
+        return parseCollo(collo);
+      }
     }
-
-    const collo =
-      data.colli[barcode.trim().toUpperCase()] ??
-      Object.values(data.colli)[0];
-    return collo ? parseCollo(collo) : null;
+    return null;
   }
 }
 
