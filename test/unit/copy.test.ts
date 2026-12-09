@@ -228,6 +228,193 @@ describe('Copy.duplicatePayment – PaymentHasPlaylist', () => {
 });
 
 // ──────────────────────────────────────────────
+// duplicatePayment – a fresh, free copy on printer hold (Demi Haagen, 100010658, 2026-12-09)
+// ──────────────────────────────────────────────
+
+describe('Copy.duplicatePayment – the copy starts fresh', () => {
+  // The original as it was: printed, shipped, approved, paid
+  function shippedOrder(lines: any[] = []) {
+    return {
+      ...makePayment('tr_vs43zzH8LixhZE6LD2WaJ', '100010658', lines),
+      fullname: 'Demi Haagen',
+      email: 'demi@example.com',
+      address: 'Splitsen ',
+      housenumber: '14',
+      locale: 'nl',
+      totalPrice: 23.99,
+      totalPriceWithoutTax: 19.83,
+      totalVATPrice: 4.16,
+      profit: 11.57,
+      printApiOrderId: '1562610',
+      printApiStatus: 'Shipped',
+      printApiShipped: true,
+      printApiPrice: 8.26,
+      printApiTrackingLink: 'https://jouw.postnl.nl/track-and-trace/3STERY019163067/NL/3421 JV',
+      shippingCode: '3STERY019163067',
+      shippingStatus: 'delivered',
+      sentToPrinter: true,
+      sentToPrinterAt: new Date('2026-12-05T12:11:24Z'),
+      finalized: true,
+      canBeSentToPrinter: true,
+      canBeSentToPrinterAt: new Date('2026-12-07T00:08:00Z'),
+      userAgreedToPrinting: true,
+      printerHold: false,
+      storeTransactionId: 'GPA.1234',
+    };
+  }
+
+  beforeEach(() => {
+    prismaMock.payment.findFirst.mockResolvedValue({ orderId: '100010900' });
+    prismaMock.payment.create.mockResolvedValue({ id: 10901 });
+    prismaMock.paymentHasPlaylist.create.mockResolvedValue({});
+  });
+
+  it('is not at the printer, not approved, free and on printer hold', async () => {
+    prismaMock.payment.findUnique.mockResolvedValueOnce(shippedOrder());
+    const res = await makeSvc().duplicatePayment('tr_vs43zzH8LixhZE6LD2WaJ');
+
+    expect(res).toEqual({ success: true, newPaymentId: 'dup_vs43zzH8LixhZE6LD2WaJ', newOrderId: '100010901' });
+    const data = prismaMock.payment.create.mock.calls[0][0].data;
+    expect(data).toMatchObject({
+      paymentId: 'dup_vs43zzH8LixhZE6LD2WaJ',
+      orderId: '100010901',
+      status: 'paid',
+      // the corrections page opens: not at the printer, not shipped
+      sentToPrinter: false,
+      sentToPrinterAt: null,
+      printApiOrderId: '',
+      printApiStatus: 'Created',
+      printApiShipped: false,
+      printApiTrackingLink: '',
+      printApiPrice: 0,
+      shippingCode: null,
+      shippingStatus: null,
+      // her "print now" was for the original
+      userAgreedToPrinting: false,
+      finalized: false,
+      canBeSentToPrinter: false,
+      canBeSentToPrinterAt: null,
+      printerHold: true,
+      printerHoldReason: null,
+      // nobody pays for it
+      totalPrice: 0,
+      totalPriceWithoutTax: 0,
+      totalVATPrice: 0,
+      profit: 0,
+      storeTransactionId: null,
+    });
+    // The customer, the address and the language stay hers
+    expect(data).toMatchObject({
+      userId: 'user1',
+      fullname: 'Demi Haagen',
+      email: 'demi@example.com',
+      address: 'Splitsen ',
+      housenumber: '14',
+      locale: 'nl',
+    });
+  });
+
+  it('keeps every line design, without its price or approval', async () => {
+    const lines = [
+      {
+        id: 11908,
+        paymentId: 10658,
+        playlistId: 8081,
+        type: 'physical',
+        subType: 'sheets',
+        numberOfTracks: 140,
+        background: 'eigen-foto.png',
+        frontOpacity: 100,
+        price: 21,
+        priceWithoutVAT: 17.36,
+        priceVAT: 3.64,
+        userConfirmedPrinting: true,
+        eligableForPrinter: true,
+        eligableForPrinterAt: new Date('2026-12-05T12:11:24Z'),
+        pdfFingerprint: '099cd883',
+        extraDesigns: [],
+      },
+    ];
+    prismaMock.payment.findUnique.mockResolvedValueOnce(shippedOrder(lines));
+    await makeSvc().duplicatePayment('tr_vs43zzH8LixhZE6LD2WaJ');
+
+    const line = prismaMock.paymentHasPlaylist.create.mock.calls[0][0].data;
+    expect(line).toMatchObject({
+      paymentId: 10901,
+      playlistId: 8081,
+      type: 'physical',
+      subType: 'sheets',
+      numberOfTracks: 140,
+      background: 'eigen-foto.png',
+      frontOpacity: 100,
+      price: 0,
+      priceWithoutVAT: 0,
+      priceVAT: 0,
+      userConfirmedPrinting: false,
+      eligableForPrinter: false,
+      eligableForPrinterAt: null,
+      pdfFingerprint: null,
+    });
+  });
+
+  it('refuses an order that was never paid', async () => {
+    prismaMock.payment.findUnique.mockResolvedValueOnce({ ...makePayment('tr_open', '100010700'), status: 'open' });
+    const res = await makeSvc().duplicatePayment('tr_open');
+    expect(res).toEqual({
+      success: false,
+      refused: true,
+      error: 'order 100010700 is not paid (open): nothing to copy',
+    });
+    expect(prismaMock.payment.create).not.toHaveBeenCalled();
+  });
+});
+
+describe('duplicatePaymentId', () => {
+  it('puts dup_ in front of an id without tr_, instead of copying it unchanged', async () => {
+    const { duplicatePaymentId } = await import('../../src/copy');
+    expect(duplicatePaymentId('tr_abc')).toBe('dup_abc');
+    expect(duplicatePaymentId('toolkit_F6Zy')).toBe('dup_toolkit_F6Zy');
+    expect(duplicatePaymentId('dup_toolkit_F6Zy')).toBe('dup2_toolkit_F6Zy');
+    expect(duplicatePaymentId('dup9_abc')).toBe('dup10_abc');
+  });
+});
+
+describe('Copy.planDuplicate', () => {
+  it('says what the copy would be, writing nothing', async () => {
+    prismaMock.payment.findUnique.mockResolvedValueOnce({
+      orderId: '100010658',
+      paymentId: 'tr_vs43zzH8LixhZE6LD2WaJ',
+      status: 'paid',
+      PaymentHasPlaylist: [
+        {
+          id: 11908,
+          type: 'physical',
+          subType: 'sheets',
+          playlist: { name: 'E QRSong!' },
+          _count: { extraDesigns: 9 },
+        },
+      ],
+    });
+    const plan = await makeSvc().planDuplicate('tr_vs43zzH8LixhZE6LD2WaJ');
+    expect(plan).toEqual({
+      orderId: '100010658',
+      paymentId: 'tr_vs43zzH8LixhZE6LD2WaJ',
+      status: 'paid',
+      newPaymentId: 'dup_vs43zzH8LixhZE6LD2WaJ',
+      refusal: null,
+      lines: [{ id: 11908, playlist: 'E QRSong!', type: 'physical', subType: 'sheets', designs: 10 }],
+      copy: { free: true, onHold: true, mails: false },
+    });
+    expect(prismaMock.payment.create).not.toHaveBeenCalled();
+  });
+
+  it('is null for an unknown order', async () => {
+    prismaMock.payment.findUnique.mockResolvedValueOnce(null);
+    expect(await makeSvc().planDuplicate('tr_nope')).toBeNull();
+  });
+});
+
+// ──────────────────────────────────────────────
 // duplicatePayment – AppTheme reload
 // ──────────────────────────────────────────────
 

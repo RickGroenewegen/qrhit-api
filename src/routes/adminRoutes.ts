@@ -502,7 +502,24 @@ export default async function adminRoutes(
     }
   );
 
-  // Duplicate payment and regenerate
+  // What a duplicate would be (the qrsong toolkit's `order duplicate` dry run;
+  // writes nothing). An API without this route answers 404, so the toolkit
+  // never POSTs to a Duplicate that still copies the printer state (src/copy.ts).
+  fastify.get(
+    '/admin/payment/:paymentId/duplicate',
+    getAuthHandler(['admin']),
+    async (request: any, reply: any) => {
+      const plan = await copy.planDuplicate(request.params.paymentId);
+      if (!plan) {
+        reply.status(404).send({ success: false, error: 'Payment not found' });
+        return;
+      }
+      reply.send({ success: true, plan });
+    }
+  );
+
+  // Duplicate payment and regenerate: a free copy on printer hold, made
+  // without mail (src/copy.ts)
   fastify.post(
     '/admin/payment/:paymentId/duplicate',
     getAuthHandler(['admin']),
@@ -522,26 +539,34 @@ export default async function adminRoutes(
         const result = await copy.duplicatePayment(paymentId);
 
         if (!result.success) {
-          reply.status(404).send({ success: false, error: result.error });
+          reply
+            .status(result.refused ? 409 : 404)
+            .send({ success: false, error: result.error });
           return;
         }
 
-        // Queue regeneration for the new payment
+        // Queue regeneration for the new payment. Skipping the main mail also
+        // skips the finalize mails and the KA-CHING: the customer hears from
+        // us, not from a second order confirmation with an invoice.
         const userAgent = request.headers['user-agent'] || '';
         const jobId = await generator.queueGenerate(
           result.newPaymentId!,
           request.clientIp,
           '',
           true, // Force finalize
-          false, // Don't skip main mail
+          true, // Skip main mail (and the finalize mails)
           false, // Not only product mail
           userAgent
         );
 
         reply.send({
           success: true,
-          message: 'Payment duplicated and queued for regeneration',
+          message: `Copied as order ${result.newOrderId}: free, on printer hold, no mails; generation queued`,
           newPaymentId: result.newPaymentId,
+          newOrderId: result.newOrderId,
+          onHold: true,
+          free: true,
+          mails: false,
           jobId: jobId,
         });
       } catch (error) {
