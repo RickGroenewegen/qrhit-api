@@ -11,8 +11,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 vi.mock('axios');
 import axios from 'axios';
 import PostNLTracking, {
-  normalisePostalCode,
   parseCollo,
+  postalCodeVariants,
 } from '../../../src/postnlTracking';
 
 const axiosGet = vi.mocked(axios.get);
@@ -145,13 +145,20 @@ describe('parseCollo', () => {
   });
 });
 
-describe('normalisePostalCode', () => {
-  it('drops spaces and dashes, decodes and upper-cases', () => {
-    expect(normalisePostalCode('1234 ab')).toBe('1234AB');
-    expect(normalisePostalCode('1234%20AB')).toBe('1234AB');
-    expect(normalisePostalCode('00-950')).toBe('00950');
-    expect(normalisePostalCode('SW1A 1AA')).toBe('SW1A1AA');
-    expect(normalisePostalCode('100%')).toBe('100%');
+describe('postalCodeVariants', () => {
+  it('drops spaces, decodes and upper-cases; one variant without a dash', () => {
+    expect(postalCodeVariants('1234 ab')).toEqual(['1234AB']);
+    expect(postalCodeVariants('1234%20AB')).toEqual(['1234AB']);
+    expect(postalCodeVariants('SW1A 1AA')).toEqual(['SW1A1AA']);
+    expect(postalCodeVariants('82024')).toEqual(['82024']);
+    expect(postalCodeVariants('100%')).toEqual(['100%']);
+  });
+
+  it('a dashed postcode as written first, then without the dash', () => {
+    expect(postalCodeVariants('60-320')).toEqual(['60-320', '60320']);
+    expect(postalCodeVariants('2855-731')).toEqual(['2855-731', '2855731']);
+    expect(postalCodeVariants(' 00 - 950 ')).toEqual(['00-950', '00950']);
+    expect(postalCodeVariants('60%2D320')).toEqual(['60-320', '60320']);
   });
 });
 
@@ -179,6 +186,57 @@ describe('fetchStatus', () => {
       data: { colli: {}, processed: '2026-10-12T10:48:48+02:00' },
     } as any);
     expect(await tracking.fetchStatus('3SX', 'DE', '99999')).toBeNull();
+  });
+
+  // 2026-12-09: PostNL answered these parcels with the dash every time,
+  // without it only now and then
+  it('a dashed postcode: asks with the dash first and stops when that answers', async () => {
+    axiosGet.mockResolvedValue({
+      data: { colli: { LA380496350NL: PRE_ANNOUNCED_DE } },
+    } as any);
+
+    const result = await tracking.fetchStatus('LA380496350NL', 'PL', '60-320');
+
+    expect(axiosGet).toHaveBeenCalledTimes(1);
+    expect(axiosGet.mock.calls[0][0]).toBe(
+      'https://jouw.postnl.nl/track-and-trace/api/trackAndTrace/LA380496350NL-PL-60-320'
+    );
+    expect(result?.status).toBe('inforeceived');
+  });
+
+  it('a dashed postcode PostNL does not know with the dash: asks again without it', async () => {
+    axiosGet
+      .mockResolvedValueOnce({ data: { colli: {} } } as any)
+      .mockResolvedValueOnce({
+        data: { colli: { LA380498744NL: DELIVERED_DE_VIA_PICKUP_POINT } },
+      } as any);
+
+    const result = await tracking.fetchStatus('LA380498744NL', 'PT', '2855-731');
+
+    expect(axiosGet.mock.calls.map((call) => call[0])).toEqual([
+      'https://jouw.postnl.nl/track-and-trace/api/trackAndTrace/LA380498744NL-PT-2855-731',
+      'https://jouw.postnl.nl/track-and-trace/api/trackAndTrace/LA380498744NL-PT-2855731',
+    ]);
+    expect(result?.status).toBe('delivered');
+  });
+
+  it('null only when neither variant answers, and one request without a dash', async () => {
+    axiosGet.mockResolvedValue({ data: { colli: {} } } as any);
+
+    expect(await tracking.fetchStatus('LA380477497NL', 'PL', '30-084')).toBeNull();
+    expect(axiosGet).toHaveBeenCalledTimes(2);
+
+    axiosGet.mockClear();
+    expect(await tracking.fetchStatus('3SX', 'DE', '99999')).toBeNull();
+    expect(axiosGet).toHaveBeenCalledTimes(1);
+  });
+
+  it('throws on a bot wall for the first variant without trying the second', async () => {
+    axiosGet.mockResolvedValue({ data: '<html>Access denied</html>' } as any);
+    await expect(
+      tracking.fetchStatus('LA380496350NL', 'PL', '60-320')
+    ).rejects.toThrow('PostNL track & trace answered without parcel data');
+    expect(axiosGet).toHaveBeenCalledTimes(1);
   });
 
   it('throws when the answer is not PostNL JSON (a bot wall, an HTML error page)', async () => {
