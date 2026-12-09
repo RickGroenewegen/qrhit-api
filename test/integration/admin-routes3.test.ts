@@ -816,6 +816,192 @@ describe('admin routes — wave 3 coverage', () => {
       });
       expect(res.statusCode).toBe(404);
     });
+
+    // Demi Haagen, 100010658 (2026-12-09): a copy of a shipped, approved order
+    // must open on the corrections page, cost nothing and send no mail
+    describe('a free copy on printer hold', () => {
+      const SHIPPED_ID = 'tr_admin3_shipped';
+      let shippedLineId: number;
+
+      beforeAll(async () => {
+        const shipped = await prisma().payment.create({
+          data: {
+            userId: customer.user.id,
+            paymentId: SHIPPED_ID,
+            orderId: 'QR999002',
+            status: 'paid',
+            fullname: 'Shipped Customer',
+            email: 'shipped@test.qrsong.io',
+            locale: 'nl',
+            totalPrice: 23.99,
+            totalPriceWithoutTax: 19.83,
+            productPriceWithoutTax: 19.83,
+            shippingPriceWithoutTax: 0,
+            productVATPrice: 4.16,
+            shippingVATPrice: 0,
+            totalVATPrice: 4.16,
+            profit: 11.57,
+            taxRate: 21,
+            countrycode: 'NL',
+            address: 'Splitsen',
+            housenumber: '14',
+            zipcode: '3421 JV',
+            city: 'Oudewater',
+            finalized: true,
+            canBeSentToPrinter: true,
+            canBeSentToPrinterAt: new Date('2026-12-07T00:08:00Z'),
+            userAgreedToPrinting: true,
+            sentToPrinter: true,
+            sentToPrinterAt: new Date('2026-12-05T12:11:24Z'),
+            printApiOrderId: '1562610',
+            printApiStatus: 'Shipped',
+            printApiShipped: true,
+            printApiPrice: 8.26,
+            printApiTrackingLink: 'https://jouw.postnl.nl/track-and-trace/3STERY019163067/NL/3421 JV',
+            shippingCode: '3STERY019163067',
+            shippingStatus: 'delivered',
+          },
+        });
+        const line = await prisma().paymentHasPlaylist.create({
+          data: {
+            paymentId: shipped.id,
+            playlistId: playlistDbId,
+            amount: 1,
+            numberOfTracks: 30,
+            type: 'physical',
+            subType: 'sheets',
+            price: 21,
+            priceWithoutVAT: 17.36,
+            priceVAT: 3.64,
+            background: 'own-photo.png',
+            userConfirmedPrinting: true,
+            eligableForPrinter: true,
+            extraDesigns: { create: [{ position: 2, background: 'second-photo.png' }] },
+          },
+        });
+        shippedLineId = line.id;
+      });
+
+      it('GET says what the copy would be and writes nothing', async () => {
+        const before = await prisma().payment.count();
+        const res = await app.inject({ method: 'GET', url: `/admin/payment/${SHIPPED_ID}/duplicate`, headers });
+        expect(res.statusCode).toBe(200);
+        expect(res.json().plan).toMatchObject({
+          orderId: 'QR999002',
+          newPaymentId: 'dup_admin3_shipped',
+          refusal: null,
+          lines: [{ id: shippedLineId, playlist: 'Wave3 Mix', type: 'physical', subType: 'sheets', designs: 2 }],
+          copy: { free: true, onHold: true, mails: false },
+        });
+        expect(await prisma().payment.count()).toBe(before);
+      });
+
+      it('GET 404 for an unknown payment', async () => {
+        const res = await app.inject({ method: 'GET', url: '/admin/payment/tr_no_such_payment/duplicate', headers });
+        expect(res.statusCode).toBe(404);
+      });
+
+      it('GET needs an admin', async () => {
+        const res = await app.inject({
+          method: 'GET',
+          url: `/admin/payment/${SHIPPED_ID}/duplicate`,
+          headers: customerHeaders,
+        });
+        expect([401, 403]).toContain(res.statusCode);
+      });
+
+      it('POST copies it fresh, free and on hold, and generates it without mail', async () => {
+        const queueGenerate = Generator.prototype.queueGenerate as unknown as ReturnType<typeof vi.fn>;
+        queueGenerate.mockClear();
+
+        const res = await app.inject({ method: 'POST', url: `/admin/payment/${SHIPPED_ID}/duplicate`, headers });
+        expect(res.statusCode).toBe(200);
+        expect(res.json()).toMatchObject({
+          success: true,
+          newPaymentId: 'dup_admin3_shipped',
+          onHold: true,
+          free: true,
+          mails: false,
+        });
+
+        const copy = await prisma().payment.findUniqueOrThrow({
+          where: { paymentId: 'dup_admin3_shipped' },
+          include: { PaymentHasPlaylist: { include: { extraDesigns: true } } },
+        });
+        expect(copy.orderId).toBe(res.json().newOrderId);
+        expect(copy).toMatchObject({
+          status: 'paid',
+          userId: customer.user.id,
+          email: 'shipped@test.qrsong.io',
+          zipcode: '3421 JV',
+          locale: 'nl',
+          sentToPrinter: false,
+          sentToPrinterAt: null,
+          printApiOrderId: '',
+          printApiStatus: 'Created',
+          printApiShipped: false,
+          printApiTrackingLink: '',
+          printApiPrice: 0,
+          shippingCode: null,
+          shippingStatus: null,
+          finalized: false,
+          canBeSentToPrinterAt: null,
+          userAgreedToPrinting: false,
+          printerHold: true,
+          totalPrice: 0,
+          totalPriceWithoutTax: 0,
+          totalVATPrice: 0,
+          profit: 0,
+        });
+        expect(copy.PaymentHasPlaylist).toHaveLength(1);
+        expect(copy.PaymentHasPlaylist[0]).toMatchObject({
+          type: 'physical',
+          subType: 'sheets',
+          background: 'own-photo.png',
+          price: 0,
+          userConfirmedPrinting: false,
+          eligableForPrinter: false,
+        });
+        expect(copy.PaymentHasPlaylist[0].extraDesigns.map((d) => d.background)).toEqual(['second-photo.png']);
+
+        // Generated with the main mail skipped (that also skips the finalize mails)
+        expect(queueGenerate).toHaveBeenCalledWith(
+          'dup_admin3_shipped',
+          expect.anything(),
+          '',
+          true,
+          true,
+          false,
+          expect.anything()
+        );
+
+        // The original is untouched
+        const original = await prisma().payment.findUniqueOrThrow({ where: { paymentId: SHIPPED_ID } });
+        expect(original).toMatchObject({ sentToPrinter: true, printApiOrderId: '1562610', totalPrice: 23.99 });
+      });
+
+      it('POST refuses an order that was never paid', async () => {
+        await prisma().payment.create({
+          data: {
+            userId: customer.user.id,
+            paymentId: 'tr_admin3_open',
+            orderId: 'QR999003',
+            status: 'open',
+            fullname: 'Open Customer',
+            email: 'open@test.qrsong.io',
+            totalPrice: 10,
+            productPriceWithoutTax: 8.26,
+            shippingPriceWithoutTax: 0,
+            productVATPrice: 1.74,
+            shippingVATPrice: 0,
+            totalVATPrice: 1.74,
+          },
+        });
+        const res = await app.inject({ method: 'POST', url: '/admin/payment/tr_admin3_open/duplicate', headers });
+        expect(res.statusCode).toBe(409);
+        expect(await prisma().payment.findUnique({ where: { paymentId: 'dup_admin3_open' } })).toBeNull();
+      });
+    });
   });
 
   // ====================================================================

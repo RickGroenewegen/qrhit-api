@@ -1953,6 +1953,20 @@ admin bearer token. Its routes live in `src/routes/toolkitRoutes.ts`, all
   hold the old list until `qrsong order cards <id> --regenerate`. First: Esther
   Brauhardt, 100009410, her own "Rock the Dancefloor" in place of the featured
   "Dance Dance Dance" she had ordered (test/unit/order-line-swap.test.ts).
+- **A free copy of a paid order** (`src/copy.ts`, 2026-12-09; the dashboard's
+  Duplicate and the toolkit's `order duplicate`): `GET
+  /admin/payment/:paymentId/duplicate` says what the copy would be and writes
+  nothing (an API without it answers 404, so the toolkit never POSTs to an old
+  Duplicate); `POST` makes it. The copy keeps the customer, address, lines and
+  designs, and starts over on everything in `FRESH_PAYMENT` / `FRESH_LINE`: not
+  at the printer, not shipped, not approved, € 0 (no turnover), on printer hold,
+  generated with the main mail skipped (no confirmation, invoice, finalize mail
+  or KA-CHING). The customer's "Print and send" on her corrections page lifts
+  the hold, as for any hold. Before, the copy took over the whole row: Demi
+  Haagen's (100010658, sheets delivered without her photos) would have said
+  "at the printer" and "shipped" (corrections page `orderInProduction`), kept
+  her "print now", mailed her an invoice and booked € 23.99 again. An unpaid
+  order is refused (409).
 - **Redo an order cancelled at Print&Bind** (`src/printerRedo.ts`,
   `src/orderLineDesign.ts`, 2026-11-10; the toolkit's `order printer-reset`,
   `design-copy`, `rebuild-pdfs`). Esther Brauhardt's design change (100009410)
