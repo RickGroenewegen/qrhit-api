@@ -1381,6 +1381,8 @@ describe('processOrderRequest', () => {
       taxRate: 21,
       price: 28,
       payment: 9.62,
+      // Print&Bind's own order amount ex VAT, as it answered
+      supplierAmount: 20,
     });
     expect(result.apiCalls).toHaveLength(1);
     expect(result.apiCalls[0]).toMatchObject({
@@ -1446,6 +1448,7 @@ describe('processOrderRequest', () => {
       taxRate: 0,
       price: 28,
       payment: 7.95,
+      supplierAmount: 20,
     });
   });
 
@@ -1512,6 +1515,8 @@ describe('processOrderRequest', () => {
       taxRate: 21,
       price: 21.49,
       payment: 0,
+      // nothing goes to Print&Bind
+      supplierAmount: 0,
     });
   });
 
