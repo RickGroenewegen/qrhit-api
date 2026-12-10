@@ -677,7 +677,11 @@ model UserSuggestion {
   userId               Int
   user                 User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  @@unique([userId, trackId]) // one open correction per customer and track
+  // One open correction per customer, playlist and track. Per playlist, not
+  // per customer and track: a customer with two decks of the same songs
+  // (a gift and their own, order 100010800, 2026-12-10) edited one deck and
+  // overwrote the other, because both decks shared one row per song.
+  @@unique([userId, playlistId, trackId])
   @@map("usersuggestions")
 }
 
