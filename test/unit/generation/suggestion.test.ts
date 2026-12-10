@@ -484,13 +484,13 @@ describe('saveUserSuggestion', () => {
 
     expect(h.prisma.userSuggestion.upsert).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { userId_trackId: { userId: 8, trackId: 42 } },
+        where: { userId_playlistId_trackId: { userId: 8, playlistId: 9, trackId: 42 } },
         create: expect.objectContaining({ userId: 8 }),
       })
     );
   });
 
-  it('upserts on (user, track): updates the fields, creates bound to the playlist from the access check', async () => {
+  it('upserts on (user, playlist, track): updates the fields, creates bound to the playlist from the access check', async () => {
     routeRaw([OWNED, [SQL.trackCheck, [{ playlistDBId: 9 }]]]);
     h.prisma.userSuggestion.upsert.mockResolvedValue({ id: 333 });
 
@@ -509,7 +509,7 @@ describe('saveUserSuggestion', () => {
       extraArtistAttribute: 'feat. X',
     };
     expect(h.prisma.userSuggestion.upsert).toHaveBeenCalledWith({
-      where: { userId_trackId: { userId: 5, trackId: 42 } },
+      where: { userId_playlistId_trackId: { userId: 5, playlistId: 9, trackId: 42 } },
       update: fields,
       create: { ...fields, trackId: 42, userId: 5, playlistId: 9 },
     });
@@ -912,16 +912,63 @@ describe('deleteUserSuggestion', () => {
     routeRaw([ownedLine(GIFTED), [SQL.access, [{ 1: 1 }]]]);
     expect(await suggestion.deleteUserSuggestion(...args)).toBe(true);
     expect(h.prisma.userSuggestion.deleteMany).toHaveBeenCalledWith({
-      where: { trackId: 42, userId: 8 },
+      where: { trackId: 42, userId: 8, playlistId: 20 },
     });
   });
 
-  it('deletes all suggestions for this user and track', async () => {
+  it("deletes this user's suggestion for the track on this playlist only", async () => {
     routeRaw([OWNED, [SQL.access, [{ 1: 1 }]]]);
     expect(await suggestion.deleteUserSuggestion(...args)).toBe(true);
     expect(h.prisma.userSuggestion.deleteMany).toHaveBeenCalledWith({
-      where: { trackId: 42, userId: 5 },
+      where: { trackId: 42, userId: 5, playlistId: 20 },
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+
+// Two decks of the same songs in one order, a gift and the buyer's own
+// (100010800, 2026-12-10): a correction on one deck must never read, write
+// or clear the other's.
+describe('two decks of the same songs', () => {
+  function sqlOf(marker: string) {
+    const call = h.prisma.$queryRaw.mock.calls.find((c) =>
+      Array.from(c[0] as TemplateStringsArray).join(' ').includes(marker)
+    );
+    return call ? Array.from(call[0] as TemplateStringsArray).join(' ') : '';
+  }
+
+  it('saves the same song on the other deck under that deck', async () => {
+    routeRaw([OWNED, [SQL.trackCheck, [{ playlistDBId: 21 }]]]);
+    h.prisma.userSuggestion.upsert.mockResolvedValue({ id: 334 });
+
+    await suggestion.saveUserSuggestion('pay_1', 'hash_1', 'pl_2', 42, {
+      name: 'Song',
+      artist: 'Artist',
+      year: 1999,
+      extraNameAttribute: 'Für Janine',
+    });
+
+    expect(h.prisma.userSuggestion.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { userId_playlistId_trackId: { userId: 5, playlistId: 21, trackId: 42 } },
+        create: expect.objectContaining({ playlistId: 21 }),
+      })
+    );
+  });
+
+  it("processes only this deck's suggestions", async () => {
+    routeRaw([OWNED, [SQL.suggestions, []]]);
+    await suggestion.processCorrections('pay_1', 'hash_1', 'pl_1', true, true, true, false, '1.2.3.4');
+    expect(sqlOf(SQL.suggestions)).toContain('us.playlistId = pl.id');
+  });
+
+  it("marks only this deck's songs as corrected on the form", async () => {
+    routeRaw([OWNED, [SQL.userTracks, []]]);
+    await suggestion.getUserSuggestions('pay_1', 'hash_1', 'pl_1');
+    expect(sqlOf(SQL.userTracks)).toMatch(
+      /FROM usersuggestions WHERE trackId = t\.id AND userId = u\.id AND playlistId = pl\.id/
+    );
   });
 });
 
@@ -1051,8 +1098,8 @@ describe('processCorrections', () => {
         e.sql.includes('DELETE FROM usersuggestions')
       );
       expect(deletion).toBeTruthy();
-      // the line holder's suggestions, by user id
-      expect(deletion!.values).toEqual([5, 'pl_1']);
+      // the line holder's suggestions on this line's playlist
+      expect(deletion!.values).toEqual([5, 20]);
 
       expect(h.clearPlaylistCache).toHaveBeenCalledWith('pl_1');
 
@@ -1328,7 +1375,7 @@ describe('processCorrections', () => {
     const deletion = execCalls().find((e) =>
       e.sql.includes('DELETE FROM usersuggestions')
     );
-    expect(deletion!.values).toEqual([8, 'pl_1']);
+    expect(deletion!.values).toEqual([8, 20]);
     expect(h.prisma.payment.update).not.toHaveBeenCalled();
     expect(h.queueDigitalRedesign).toHaveBeenCalledWith('pay_1', 31);
     expect(h.queueGenerate).not.toHaveBeenCalled();

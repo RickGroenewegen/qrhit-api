@@ -229,6 +229,7 @@ export class AiTasks {
           WHERE t.name = ${mistake.title}
           AND t.artist = ${mistake.artist}
           AND pht.playlistId = ${playlist[0].id}
+          AND us.playlistId = ${playlist[0].id}
           AND us.userId = ${userId}
           LIMIT 1
         `;

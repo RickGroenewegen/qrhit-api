@@ -129,7 +129,7 @@ class Suggestion {
         php.titleOnlyForMe,
         php.yearOnlyForMe,
         CASE
-          WHEN (SELECT COUNT(*) FROM usersuggestions WHERE trackId = t.id AND userId = u.id) > 0
+          WHEN (SELECT COUNT(*) FROM usersuggestions WHERE trackId = t.id AND userId = u.id AND playlistId = pl.id) > 0
           THEN 'true'
           ELSE 'false'
         END as hasSuggestion,
@@ -331,7 +331,9 @@ class Suggestion {
       // The correction page saves each field of a track in its own request,
       // so two of them can arrive together. A find-then-create let both
       // create a row, and processCorrections then wrote the track's
-      // trackextrainfo twice, which printed the card twice.
+      // trackextrainfo twice, which printed the card twice. The key holds the
+      // playlist: two decks of the same songs each keep their own correction.
+      const playlistDbId = check[0].playlistDBId;
       const data = {
         name: suggestion.name,
         artist: suggestion.artist,
@@ -341,13 +343,19 @@ class Suggestion {
       };
       await retryOnUniqueConflict(() =>
         this.prisma.userSuggestion.upsert({
-          where: { userId_trackId: { userId: user.id, trackId } },
+          where: {
+            userId_playlistId_trackId: {
+              userId: user.id,
+              playlistId: playlistDbId,
+              trackId,
+            },
+          },
           update: data,
           create: {
             ...data,
             trackId,
             userId: user.id,
-            playlistId: check[0].playlistDBId,
+            playlistId: playlistDbId,
           },
         })
       );
@@ -688,11 +696,13 @@ class Suggestion {
 
       const user = { id: line.owner.id };
 
-      // Delete the suggestion for this specific user
+      // Delete this user's suggestion on this playlist; the same song on
+      // another deck keeps its own
       await this.prisma.userSuggestion.deleteMany({
         where: {
           trackId: trackId,
           userId: user.id,
+          playlistId: line.playlistDbId,
         },
       });
 
@@ -772,7 +782,7 @@ class Suggestion {
         JOIN playlists pl ON pl.id = php.playlistId
         JOIN playlist_has_tracks pht ON pht.playlistId = pl.id
         JOIN tracks t ON t.id = pht.trackId
-        JOIN usersuggestions us ON us.trackId = t.id AND us.userId = ${line.owner.id}
+        JOIN usersuggestions us ON us.trackId = t.id AND us.userId = ${line.owner.id} AND us.playlistId = pl.id
         LEFT JOIN trackextrainfo tei ON tei.trackId = t.id AND tei.playlistId = pl.id
         WHERE php.id = ${line.id}
       `;
@@ -1016,23 +1026,12 @@ class Suggestion {
         }
       }
 
-      // Delete all user suggestions for this payment (if any exist)
+      // Delete this line's suggestions, and only those: a second deck of the
+      // same songs keeps its own until that deck is sent
       await this.prisma.$executeRaw`
         DELETE FROM usersuggestions
         WHERE userId = ${line.owner.id}
-        AND trackId IN (
-          SELECT id
-          FROM tracks
-          WHERE id IN (
-            SELECT trackId
-            FROM playlist_has_tracks
-            WHERE playlistId = (
-              SELECT id
-              FROM playlists
-              WHERE playlistId = ${playlistId}
-            )
-          )
-        )
+        AND playlistId = ${line.playlistDbId}
       `;
 
       // Clear playlist cache to ensure changes are reflected
