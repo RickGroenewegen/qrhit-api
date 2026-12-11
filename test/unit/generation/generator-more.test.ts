@@ -721,6 +721,38 @@ describe('runSendToPrinterPass()', () => {
     expect(where.OR).toHaveLength(2);
   });
 
+  it('takes the approval only when every Print&Bind playlist is approved', async () => {
+    // 100010964 (2026-12-11): two of three playlists approved, the third
+    // still being corrected, and the hourly pass sent all three.
+    h.prisma.payment.findMany.mockResolvedValue([]);
+
+    await gen.runSendToPrinterPass();
+
+    const [approved, timer] =
+      h.prisma.payment.findMany.mock.calls[0][0].where.OR;
+    expect(approved).toEqual({
+      canBeSentToPrinter: true,
+      userAgreedToPrinting: true,
+      NOT: {
+        PaymentHasPlaylist: {
+          some: {
+            type: 'physical',
+            printerType: 'printnbind',
+            OR: [
+              { userConfirmedPrinting: false },
+              { eligableForPrinter: false },
+            ],
+          },
+        },
+      },
+    });
+    // The 36 hour timer still sends an order nobody approved
+    expect(timer).toEqual({
+      canBeSentToPrinter: true,
+      canBeSentToPrinterAt: { lte: expect.any(Date) },
+    });
+  });
+
   it('blocks payments with pending suggestions and warns once via pushover', async () => {
     h.prisma.payment.findMany
       .mockResolvedValueOnce([

@@ -172,8 +172,25 @@ class Generator {
           },
           OR: [
             {
+              // The customer's approval. userAgreedToPrinting is set on the
+              // order as soon as one playlist is approved, so on its own it
+              // sent a three-playlist order after two approvals, with the
+              // third still being corrected (100010964, 2026-12-11). Every
+              // Print&Bind playlist has to be approved (userConfirmedPrinting)
+              // and have its PDF rebuilt since (eligableForPrinter).
               canBeSentToPrinter: true,
               userAgreedToPrinting: true,
+              NOT: {
+                PaymentHasPlaylist: {
+                  some: {
+                    ...PRINTNBIND_PHYSICAL_LINE,
+                    OR: [
+                      { userConfirmedPrinting: false },
+                      { eligableForPrinter: false },
+                    ],
+                  },
+                },
+              },
             },
             {
               canBeSentToPrinter: true,

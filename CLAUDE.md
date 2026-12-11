@@ -2058,6 +2058,14 @@ only counts them. Until 2026-10-07 nothing looked at the printer type:
 Schneiders orders 8194 and 8237 went to Print&Bind once their 36-hour timer
 ran out, and toolkit orders were created on printer hold to keep them out.
 That hold is no longer set.
+- **The customer's approval counts per playlist** (2026-12-11). The hourly
+  pass takes an approved order only when every Print&Bind line is approved
+  (`userConfirmedPrinting`) and its PDF rebuilt since (`eligableForPrinter`).
+  `payments.userAgreedToPrinting` is set by the first approved line, and
+  until then it alone sent the whole order at the next full hour: 100010964
+  went with two of three playlists approved, the third still being corrected.
+  The 36-hour timer is unchanged, and the dashboard's "not sent to printer"
+  attention flag asks for every line approved too.
 - The dashboard's "Send to printer" (`POST /create_order`,
   `Generator.sendToPrinterFromAdmin`) refuses such a payment before
   `setupForPrinter`, which would otherwise set its status to `Submitted` and

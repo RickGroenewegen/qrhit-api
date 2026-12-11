@@ -1888,7 +1888,7 @@ class Mollie {
 
     // Needs attention filter, part one - physical orders that should have gone
     // to the printer but are still on printApiStatus = 'Created': either the
-    // customer approved printing (userConfirmedPrinting, shown as Judged) or
+    // customer approved every playlist (userConfirmedPrinting, shown as Judged) or
     // the approval timer (canBeSentToPrinterAt) ran out. Orders on printer hold
     // are parked on purpose and have their own filter. Only Print&Bind
     // playlists count: the other printers never get an order from us.
@@ -1903,11 +1903,15 @@ class Mollie {
       },
       OR: [
         {
-          PaymentHasPlaylist: {
-            some: {
-              type: 'physical',
-              printerType: PRINTER_TYPE.PRINTNBIND,
-              userConfirmedPrinting: true,
+          // Every Print&Bind playlist approved: one approved playlist of
+          // several is an order still waiting for the customer
+          NOT: {
+            PaymentHasPlaylist: {
+              some: {
+                type: 'physical',
+                printerType: PRINTER_TYPE.PRINTNBIND,
+                userConfirmedPrinting: false,
+              },
             },
           },
         },
@@ -2276,8 +2280,8 @@ class Mollie {
       payment.printApiStatus === 'Created' &&
       !payment.printerHold &&
       payment.PaymentHasPlaylist.some(isPrintNBind) &&
-      (payment.PaymentHasPlaylist.some(
-        (php) => isPrintNBind(php) && php.userConfirmedPrinting
+      (payment.PaymentHasPlaylist.filter(isPrintNBind).every(
+        (php) => php.userConfirmedPrinting
       ) ||
         (payment.canBeSentToPrinterAt !== null &&
           payment.canBeSentToPrinterAt <= now) ||
