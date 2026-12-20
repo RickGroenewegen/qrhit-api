@@ -465,5 +465,6 @@
   "defaultPlaylists.listenStep1": "Scan de code van een doosformaat met de camera van uw telefoon",
   "defaultPlaylists.listenStep2": "Beluister de playlist in Spotify",
   "defaultPlaylists.listenStep3": "Laat ons weten welk thema en formaat u kiest",
-  "quotation.schneider30Details": "Doos met 1 vakje, 30 kaarten"
+  "quotation.schneider30Details": "Doos met 1 vakje, 30 kaarten",
+  "quotation.terms15": "Eigen QR-codes en links: De Opdrachtgever kan eigen QR-codes en links in zijn ontwerp plaatsen (bijvoorbeeld op de doos of de kaarten, inclusief codes naar onze speluitleg), ook via externe QR-linkdiensten of URL-verkorters. De verantwoordelijkheid voor de werking van deze codes en links, nu en in de toekomst, ligt volledig bij de Opdrachtgever. Houd er rekening mee dat veel van deze diensten in hun gratis versie het aantal scans per maand beperken of na een proefperiode stoppen met doorverwijzen. {{brandName}} is niet aansprakelijk voor codes of links die niet werken of niet meer werken."
 }
