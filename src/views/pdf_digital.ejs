@@ -169,8 +169,16 @@
         font-size: 16px;
         font-style: italic;
     }
-    .card-container:nth-of-type(6n) {
-        page-break-after: always;
+    /* One .page per sheet of six cards. All cards used to sit in one .page
+       that broke after every sixth card: a box's padding is not repeated on
+       its later fragments, so only the first sheet had the top margin and
+       from sheet 2 on the cards started at the paper's edge, outside a home
+       printer's printable area (order 100011545, 2026-12-20). */
+    .page {
+        break-after: page;
+    }
+    .page:last-child {
+        break-after: auto;
     }
 <%- include('partials/card-design-css', { frontImage: '.front.{d} .background-image', back: '.back.{d}', backImage: '.back.{d} .background-image-back' }) %>
 </style>
@@ -187,6 +195,10 @@ const designClassOf = (i) => (typeof cardDesignIndexes !== 'undefined' && cardDe
     <% let index = 0; %>
     <% tracks.forEach(function(track) { %>
         <% const cd = designOfCard(index); %>
+        <% if (index > 0 && index % 6 === 0) { %>
+</div>
+<div class="page">
+        <% } %>
         <div class="card-container">
             <div class="card front<%= designClassOf(index) %>" style="<%= !eco && cd.backgroundFrontType === 'solid' ? (cd.useFrontGradient ? 'background: linear-gradient(' + (cd.gradientFrontDegrees ?? 180) + 'deg, ' + (cd.backgroundFrontColor || '#ffffff') + ' ' + Math.max(0, (cd.gradientFrontPosition ?? 50) - 50) + '%, ' + (cd.gradientFrontColor || '#ffffff') + ' ' + Math.min(100, (cd.gradientFrontPosition ?? 50) + 50) + '%);' : 'background: ' + (cd.backgroundFrontColor || '#ffffff') + ';') : '' %>">
                 <% if (!eco && cd.backgroundFrontType !== 'solid') { %>
