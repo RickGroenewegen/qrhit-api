@@ -467,7 +467,7 @@
         {
             "slug": "shipping-time",
             "title": "How long does shipping take for physical cards?",
-            "description": "For physical cards, production starts after you approve your playlist in the review/correction form. Once approved, cards are normally printed and shipped within 2-3 business days from the Netherlands. Delivery time varies by country. We can provide estimated delivery times based on historical data for your specific country.",
+            "description": "For physical cards, production starts after you approve your playlist in the review/correction form, or automatically when the review window (36 hours, extendable) ends. From then on, cards are normally printed and shipped within 2-3 business days from the Netherlands. Delivery time varies by country. We can provide estimated delivery times based on historical data for your specific country.",
             "tags": [
                 "shipping",
                 "delivery time",
@@ -807,7 +807,7 @@
         {
             "slug": "correction-process",
             "title": "How does the correction process work?",
-            "description": "After purchase, you receive an email with a link to review your order. You can correct song titles, artists, years, and add extra information. You have 36 hours to review and approve your order — if you need more time, you can extend the deadline as many times as you like with a single click in the correction form (no extra cost). Once satisfied, you approve the order for printing. Physical orders ship only after your approval.",
+            "description": "After purchase, you receive an email with a link to review your order. You can correct song titles, artists, years, and add extra information. You have 36 hours to review and approve your order — if you need more time, you can extend the deadline as many times as you like with a single click in the correction form (no extra cost). Once satisfied, you approve the order for printing. If you do nothing, a physical order is printed and shipped automatically once the 36 hours (or your extended deadline) are over. Changes you made but did not approve yet are never printed: the order then waits for you.",
             "tags": [
                 "corrections",
                 "review",
@@ -1018,7 +1018,7 @@
         {
             "slug": "extension",
             "title": "Can I request an extension for reviewing my order?",
-            "description": "Yes! The default review window is 36 hours, but if you need more time you can extend the deadline directly in the correction form with a single click. There is no limit — you can extend as many times as you like, for as long as you need, free of charge. Your order will not ship until you approve it.",
+            "description": "Yes! The default review window is 36 hours, but if you need more time you can extend the deadline directly in the correction form with a single click. There is no limit — you can extend as many times as you like, for as long as you need, free of charge. If you neither approve nor extend, a physical order is printed and shipped automatically when the deadline passes, unless you still have changes waiting for your approval.",
             "tags": [
                 "extension",
                 "review",
@@ -1029,7 +1029,7 @@
         {
             "slug": "after-payment",
             "title": "What happens after I pay?",
-            "description": "You'll receive a confirmation email with order details and a link to review/correct your cards. For physical orders, we check release data and design, then you approve before printing. You'll receive tracking when shipped. Bought the cards for someone else? Once the PDF is ready (digital) or the cards have gone to the printer (printed), you can make a gift voucher for them in My account (see 'gift-a-set').",
+            "description": "You'll receive a confirmation email with order details and a link to review/correct your cards. For physical orders, we check release data and design, then you can review and correct your cards for 36 hours (extendable) and approve them for printing. If you do nothing, we print automatically after that. You'll receive tracking when shipped. Bought the cards for someone else? Once the PDF is ready (digital) or the cards have gone to the printer (printed), you can make a gift voucher for them in My account (see 'gift-a-set').",
             "tags": [
                 "after payment",
                 "process",
