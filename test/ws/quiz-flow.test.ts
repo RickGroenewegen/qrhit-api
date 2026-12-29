@@ -742,6 +742,30 @@ describe('quiz websocket flows', () => {
       expect(flag).toBe(false);
     });
 
+    it('keeps the app connected when only its old connection drops', async () => {
+      const roomId = await seedQuizRoom();
+      const host = await joinHost(roomId);
+      const joinApp = async () => {
+        const app = await connect();
+        await app.waitFor('connected');
+        app.send({ type: 'quizJoinHostApp', data: { roomId } });
+        await app.waitFor('quizHostAppConfirm');
+        return app;
+      };
+      const before = await joinApp();
+      const after = await joinApp();
+      clear(host);
+
+      before.close();
+      await new Promise((r) => setTimeout(r, 300));
+      expect(host.messages.some((m: any) => m.type === 'quizHostAppDisconnected')).toBe(false);
+      expect((await getRoom(roomId)).pluginData.hostAppConnected).toBe(true);
+
+      after.close();
+      await host.waitFor('quizHostAppDisconnected');
+      expect((await getRoom(roomId)).pluginData.hostAppConnected).toBe(false);
+    });
+
     it('rejects host app joins without roomId or into non-quiz rooms', async () => {
       const client = await connect();
       await client.waitFor('connected');

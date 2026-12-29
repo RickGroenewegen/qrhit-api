@@ -1098,6 +1098,8 @@ class NativeWebSocketServer {
 
     // Persist hostAppConnected flag so host can detect on reconnect
     room.pluginData.hostAppConnected = true;
+    // Which connection plays the music now, see handleHostAppDisconnect
+    room.pluginData.hostAppConnectionId = connectionId;
     room.lastActivity = Date.now();
     await this.redis.set(`room:${roomId}`, JSON.stringify(room), 'EX', 4 * 60 * 60);
 
@@ -1136,18 +1138,7 @@ class NativeWebSocketServer {
     }
 
     if (connection.role === 'hostApp') {
-      this.logger.logDev(
-        color.yellow.bold(`[Game WS] Host app disconnected from room ${white.bold(roomId)}`)
-      );
-      // Clear persisted flag
-      this.redis.get(`room:${roomId}`).then(rd => {
-        if (rd) {
-          const r = JSON.parse(rd) as BaseRoomState;
-          r.pluginData.hostAppConnected = false;
-          this.redis.set(`room:${roomId}`, JSON.stringify(r), 'EX', 4 * 60 * 60);
-        }
-      }).catch(() => {});
-      this.broadcastToRoom(roomId, 'quizHostAppDisconnected', {});
+      this.handleHostAppDisconnect(connectionId, roomId);
     } else if (isHost) {
       this.logger.logDev(
         color.yellow.bold(`[Game WS] Host disconnected from room ${white.bold(roomId)}`)
@@ -1156,6 +1147,31 @@ class NativeWebSocketServer {
     } else {
       // For quiz rooms: mark player as disconnected
       this.markQuizPlayerDisconnected(connectionId, roomId);
+    }
+  }
+
+  /**
+   * The phone that plays the music is gone. A phone that was in the background
+   * comes back on a new connection, and its old one is only noticed at a later
+   * heartbeat, maybe on another worker: that one must not report the app gone.
+   */
+  private async handleHostAppDisconnect(connectionId: string, roomId: string) {
+    try {
+      const roomData = await this.redis.get(`room:${roomId}`);
+      if (roomData) {
+        const room: BaseRoomState = JSON.parse(roomData);
+        const current = room.pluginData.hostAppConnectionId;
+        if (current && current !== connectionId) return;
+
+        room.pluginData.hostAppConnected = false;
+        await this.redis.set(`room:${roomId}`, JSON.stringify(room), 'EX', 4 * 60 * 60);
+      }
+      this.logger.logDev(
+        color.yellow.bold(`[Game WS] Host app disconnected from room ${white.bold(roomId)}`)
+      );
+      this.broadcastToRoom(roomId, 'quizHostAppDisconnected', {});
+    } catch (error) {
+      this.logger.logDev(`[Quiz WS] Error marking host app disconnected: ${error}`);
     }
   }
 
